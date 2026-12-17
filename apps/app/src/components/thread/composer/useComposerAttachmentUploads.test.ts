@@ -7,6 +7,7 @@ import type { PromptDraftAttachment } from "@bb/client-core";
 import { BbHttpError } from "@bb/sdk/browser";
 import { PromptAttachmentSizeError } from "@/lib/prompt-attachment-size";
 import {
+  isUnreadableFolder,
   useDraftAttachmentUploads,
   useComposerAttachmentUploads,
 } from "./useComposerAttachmentUploads";
@@ -175,5 +176,55 @@ describe("useDraftAttachmentUploads", () => {
       await attach("inline.txt");
     });
     expect(result.current.attachmentError).toBe("Failed to attach: inline.txt");
+  });
+});
+
+function folderLike(name: string): File {
+  const file = new File([], name, { type: "" });
+  Object.defineProperty(file, "slice", {
+    value: () => ({
+      arrayBuffer: () =>
+        Promise.reject(new DOMException("unreadable", "NotReadableError")),
+    }),
+  });
+  return file;
+}
+
+describe("folders (#7827)", () => {
+  it("treats a typeless file that cannot be read as a folder", async () => {
+    expect(await isUnreadableFolder(folderLike("tab-radar"))).toBe(true);
+  });
+
+  it("does not treat readable files as folders, typed or not", async () => {
+    expect(
+      await isUnreadableFolder(new File(["x"], "Makefile", { type: "" })),
+    ).toBe(false);
+    expect(
+      await isUnreadableFolder(new File([], "empty.txt", { type: "" })),
+    ).toBe(false);
+    expect(
+      await isUnreadableFolder(new File(["x"], "a.png", { type: "image/png" })),
+    ).toBe(false);
+  });
+
+  it("skips a pasted folder, uploads the real files and says why", async () => {
+    const draft = { storageKey: "thread-f", addAttachment: vi.fn() };
+    const { result } = renderHook(useDraftAttachmentUploads, {
+      initialProps: { draft, projectId: "proj-1" },
+    });
+    upload.mockResolvedValueOnce(uploaded);
+    let added: PromptDraftAttachment[] = [];
+    await act(async () => {
+      added = await result.current.handleAttachFiles([
+        folderLike("tab-radar"),
+        new File(["old"], "old.txt"),
+      ]);
+    });
+    expect(upload).toHaveBeenCalledTimes(1);
+    expect(added).toEqual([uploaded]);
+    expect(result.current.pendingUploads).toEqual([]);
+    expect(result.current.attachmentError).toBe(
+      "Folders can't be attached: tab-radar. Paste its path as text instead.",
+    );
   });
 });

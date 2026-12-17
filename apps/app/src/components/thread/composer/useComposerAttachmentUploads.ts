@@ -65,6 +65,23 @@ function attachFailureMessage(
     : `Failed to attach ${names}: ${reason}`;
 }
 
+export async function isUnreadableFolder(file: File): Promise<boolean> {
+  if (file.type !== "") return false;
+  try {
+    await file.slice(0, 1).arrayBuffer();
+    return false;
+  } catch {
+    return true;
+  }
+}
+
+function folderSkipMessage(folders: readonly string[]): string {
+  const names = folders.join(", ");
+  return folders.length === 1
+    ? `Folders can't be attached: ${names}. Paste its path as text instead.`
+    : `Folders can't be attached: ${names}. Paste their paths as text instead.`;
+}
+
 export function useDraftAttachmentUploads({
   projectId,
   draft,
@@ -77,8 +94,14 @@ export function useDraftAttachmentUploads({
       if (!batch) return [];
       const added: PromptDraftAttachment[] = [];
       const failedFiles: string[] = [];
+      const skippedFolders: string[] = [];
       let rejectionReason: string | null = null;
       for (const item of batch.uploads) {
+        if (await isUnreadableFolder(item.file)) {
+          skippedFolders.push(item.file.name);
+          batch.skip(item);
+          continue;
+        }
         try {
           const uploaded = await batch.upload(item);
           if (uploaded) added.push(uploaded);
@@ -88,8 +111,16 @@ export function useDraftAttachmentUploads({
             rejectionReason = uploadRejectionReason(error);
         }
       }
-      if (failedFiles.length > 0 && batch.isCurrent()) {
-        setAttachmentError(attachFailureMessage(failedFiles, rejectionReason));
+      const messages = [
+        ...(skippedFolders.length > 0
+          ? [folderSkipMessage(skippedFolders)]
+          : []),
+        ...(failedFiles.length > 0
+          ? [attachFailureMessage(failedFiles, rejectionReason)]
+          : []),
+      ];
+      if (messages.length > 0 && batch.isCurrent()) {
+        setAttachmentError(messages.join(" "));
       }
       return added;
     },

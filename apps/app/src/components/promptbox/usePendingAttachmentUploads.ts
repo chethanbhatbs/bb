@@ -120,6 +120,8 @@ function createUploadBatch(
         finishPendingAttachmentUploads(draft.storageKey, [item]);
       }
     },
+    skip: (item: PendingAttachmentUpload) =>
+      finishPendingAttachmentUploads(draft.storageKey, [item]),
     finish: () => finishPendingAttachmentUploads(draft.storageKey, uploads),
   };
 }
