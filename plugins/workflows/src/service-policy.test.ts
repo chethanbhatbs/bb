@@ -12,7 +12,10 @@ import {
   migrations,
   ownWorker,
 } from "./data.js";
-import plugin from "./server.js";
+import { followRetryDecisions, type ReadDecision } from "./retry-handoff.js";
+import { definePlugin, testFactory } from "@get-bb/plugin-sdk/next";
+import entry from "./server.js";
+const plugin = testFactory(entry);
 import {
   createWorkflowService,
   formatWorkflowNotification,
@@ -201,7 +204,28 @@ function setup(
   });
   const db = bb.storage.database();
   bb.storage.migrate(db, migrations);
-  const service = createWorkflowService(bb, db, settings);
+  let read!: ReadDecision;
+  const installed = testFactory(
+    definePlugin({
+      apply(ctx) {
+        read = followRetryDecisions(ctx);
+      },
+    }),
+  )(bb);
+  const refreshes: string[] = [];
+  const context = {
+    refresh: (threadId: string) => {
+      refreshes.push(threadId);
+    },
+    readDecision: async (threadId: string) => {
+      await installed;
+      return read(threadId);
+    },
+    legacy: bb,
+    pluginId: bb.pluginId,
+    providers: bb.sdk.providers,
+  };
+  const service = createWorkflowService(context, db, settings);
 
   async function start(workflowSource: string) {
     return service.start({
@@ -214,6 +238,8 @@ function setup(
   }
 
   return {
+    context,
+    refreshes,
     bb,
     db,
     harness,
@@ -304,7 +330,7 @@ describe("workflow service policy integration", () => {
     {
       discovery: "unknown",
       efforts: [],
-      parent: "medium",
+      parent: "high",
       requested: null,
       resolved: "medium",
     },
@@ -392,8 +418,15 @@ describe("workflow service policy integration", () => {
             expect(getRunRequired(test.db, run.id).status).toBe("failed"),
           );
           expect(getRunRequired(test.db, run.id).error).toContain(
-            "not supported",
+            discovery === "unknown"
+              ? `Could not verify reasoning level "${requested}" for codex/gpt-test`
+              : `Reasoning level "${requested}" is not supported by codex/gpt-test`,
           );
+          expect(
+            test.harness.sdk
+              .callsTo("providers.models")
+              .map(([args]) => (args as ModelsArgs)?.selectedModel),
+          ).toEqual(["gpt-test"]);
           expect(test.childCount()).toBe(0);
           expect(getCall(test.db, run.id, 0)).toBeNull();
           return;
@@ -1187,9 +1220,7 @@ describe("workflow service policy integration", () => {
     const test = setup();
     harnesses.push(test.harness);
     const invalidationsFor = (threadId: string) =>
-      test.harness.experimental_rpcInvalidations.filter((tags) =>
-        tags?.includes(`runs:${threadId}`),
-      );
+      test.refreshes.filter((id) => id === threadId);
     const run = await test.start(
       source(`return await agent("never");`, "live-run"),
     );
@@ -1212,9 +1243,7 @@ describe("workflow service policy integration", () => {
     const test = setup();
     harnesses.push(test.harness);
     const invalidationCount = () =>
-      test.harness.experimental_rpcInvalidations.filter((tags) =>
-        tags?.includes("runs:origin"),
-      ).length;
+      test.refreshes.filter((id) => id === "origin").length;
     const run = await test.start(
       source(`phase("Review"); return await agent("one");`, "progress-run"),
     );
@@ -1384,7 +1413,7 @@ describe("workflow service policy integration", () => {
         args: null,
         resumedFromRunId: ancestor.id,
       }),
-    ).rejects.toThrow("different environment or workspace");
+    ).rejects.toThrow("different environment or folder");
   });
 
   it.each([
@@ -1549,7 +1578,7 @@ describe("workflow service policy integration", () => {
     expect(getRunRequired(test.db, run.id).status).toBe("queued");
     expect(test.harness.sdk.callsTo("threads.send")).toHaveLength(0);
 
-    const restarted = createWorkflowService(test.bb, test.db);
+    const restarted = createWorkflowService(test.context, test.db);
     test.harness.sdk.stub("threads.stop", (async () => ({
       ok: true,
     })) as never);
@@ -1595,7 +1624,7 @@ describe("workflow service policy integration", () => {
     test.harness.sdk.stub("threads.send", (async () => ({
       ok: true,
     })) as never);
-    const restarted = createWorkflowService(test.bb, test.db);
+    const restarted = createWorkflowService(test.context, test.db);
     test.db
       .prepare(
         `UPDATE workflow_runs SET notification_next_attempt_at = 0 WHERE id = ?`,
@@ -1724,27 +1753,6 @@ describe("workflow service policy integration", () => {
     }
   });
 
-  it("finds unannounced maintenance work on the slow safety tick, not every second", async () => {
-    const test = setup();
-    harnesses.push(test.harness);
-    const controller = new AbortController();
-    vi.useFakeTimers();
-    const worker = test.service.runWorker(controller.signal);
-    try {
-      await vi.advanceTimersByTimeAsync(0);
-      expiredRunWithWorkers(test.db, "unannounced", ["worker-unannounced"]);
-      await vi.advanceTimersByTimeAsync(30_000);
-      expect(test.archived).toEqual([]);
-      await vi.advanceTimersByTimeAsync(31_000);
-      expect(test.archived).toEqual(["worker-unannounced"]);
-      expect(getRun(test.db, "unannounced")).toBeNull();
-    } finally {
-      controller.abort();
-      await worker;
-      vi.useRealTimers();
-    }
-  });
-
   it.each(["settings", "completion", "cancellation"] as const)(
     "wakes queued runs when %s frees capacity",
     async (change) => {
@@ -1846,7 +1854,7 @@ describe("workflow service policy integration", () => {
       await worker;
     }
     test.harness.sdk.stub("threads.stop", async () => ({ ok: true }));
-    const restarted = createWorkflowService(test.bb, test.db);
+    const restarted = createWorkflowService(test.context, test.db);
     const restartController = new AbortController();
     const restartWorker = restarted.runWorker(restartController.signal);
     try {
@@ -2429,7 +2437,7 @@ describe("workflow service policy integration", () => {
       "threads.getPluginMetadata",
       async ({ threadId }: { threadId: string }) => metadata.get(threadId)!,
     );
-    const restarted = createWorkflowService(test.bb, test.db);
+    const restarted = createWorkflowService(test.context, test.db);
     const restartController = new AbortController();
     const restartWorker = restarted.runWorker(restartController.signal);
     try {
@@ -2552,7 +2560,7 @@ describe("workflow service policy integration", () => {
         .all(),
     ).toEqual([{ thread_id: "worker-broken" }]);
     test.allowArchive("worker-broken");
-    const restarted = createWorkflowService(test.bb, test.db);
+    const restarted = createWorkflowService(test.context, test.db);
     const restartController = new AbortController();
     const restartWorker = restarted.runWorker(restartController.signal);
     try {

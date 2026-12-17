@@ -17,6 +17,7 @@ import { cn } from "@bb/shared-ui/lib/utils";
 import {
   AUTHORED_MARKDOWN_THREAD_MENTIONS,
   MarkdownPreview,
+  StreamingMarkdownContext,
   type MarkdownThreadMentions,
 } from "../../ui/markdown-preview.js";
 import type { MarkdownLinkRouting } from "@/components/ui/markdown-link-routing.js";
@@ -117,10 +118,6 @@ const COLLAPSED_MESSAGE_FADE_STYLE: CSSProperties = {
   WebkitMaskImage:
     "linear-gradient(to bottom, black calc(100% - 2.5rem), transparent)",
 };
-
-const STREAMING_SETTLED_MARKDOWN_CLASS_NAME = "[&>p:last-child]:mb-2";
-const STREAMING_TAIL_MARKDOWN_CLASS_NAME =
-  "[&>h1:first-child]:mt-4 [&>h2:first-child]:mt-4 [&>h3:first-child]:mt-3 [&>h4:first-child]:mt-3 [&>h5:first-child]:mt-2 [&>h6:first-child]:mt-2";
 
 interface ConversationMessageContentAssistantProps
   extends ConversationMessageContentBaseProps, AssistantMessageRowIdentity {
@@ -257,7 +254,7 @@ function CollapsibleMessageText({
           <span>{body.text}</span>
         ) : (
           <MarkdownPreview
-            tableLayout="contained"
+            wideBlockLayout="contained"
             content={
               collapsedPreview?.wasCapped === true
                 ? closeUnterminatedMarkdownCodeSpan(body.text)
@@ -469,7 +466,7 @@ function AssistantConversationMessage({
       });
     }
   }, [id, streaming, text, threadId]);
-  const { split: streamingSplit, liveMarkdown } = useMemo(
+  const liveMarkdown = useMemo(
     () => resolveStreamingMarkdown(text, streaming),
     [streaming, text],
   );
@@ -510,35 +507,14 @@ function AssistantConversationMessage({
     openDirectiveWorkspaceFile,
   );
   const markdown = (
-    <>
-      <MarkdownPreview
-        allowHtml
-        className={
-          streamingSplit === null
-            ? undefined
-            : STREAMING_SETTLED_MARKDOWN_CLASS_NAME
-        }
-        content={
-          streamingSplit === null ? liveMarkdown : streamingSplit.settled
-        }
-        incrementalBlocks
-        linkRouting={linkRouting}
-        messageDirectives={messageDirectives}
-        threadMentions={AUTHORED_MARKDOWN_THREAD_MENTIONS}
-      />
-      {streamingSplit === null ? null : (
-        <MarkdownPreview
-          allowHtml
-          className={STREAMING_TAIL_MARKDOWN_CLASS_NAME}
-          content={liveMarkdown}
-          sourcePrefix={streamingSplit.settled}
-          incrementalBlocks
-          linkRouting={linkRouting}
-          messageDirectives={messageDirectives}
-          threadMentions={AUTHORED_MARKDOWN_THREAD_MENTIONS}
-        />
-      )}
-    </>
+    <MarkdownPreview
+      allowHtml
+      content={liveMarkdown}
+      incrementalBlocks
+      linkRouting={linkRouting}
+      messageDirectives={messageDirectives}
+      threadMentions={AUTHORED_MARKDOWN_THREAD_MENTIONS}
+    />
   );
 
   return (
@@ -547,12 +523,14 @@ function AssistantConversationMessage({
         "group/message w-full text-sm font-normal leading-relaxed",
         PROSE_COLUMN_INSET_CLASS,
       )}
-      data-message-column=""
+      data-message-column="assistant"
     >
       <SelectableMessageProse onSelect={onSelectProse}>
-        <MessageCodeFences message={slotMessage} streaming={streaming}>
-          {markdown}
-        </MessageCodeFences>
+        <StreamingMarkdownContext.Provider value={streaming}>
+          <MessageCodeFences message={slotMessage} streaming={streaming}>
+            {markdown}
+          </MessageCodeFences>
+        </StreamingMarkdownContext.Provider>
       </SelectableMessageProse>
       <ConversationAttachments
         filePaths={attachmentItems.filePaths}

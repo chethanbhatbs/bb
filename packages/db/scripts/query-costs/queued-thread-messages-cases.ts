@@ -32,6 +32,7 @@ import {
   listRetryableFailedQueuedThreadMessages,
   listThreadIdsWithAppUpdateQueueWaits,
   listThreadIdsWithHostOfflineQueueWaits,
+  listThreadIdsWithProvisioningQueueWaitsForProvider,
   moveQueuedThreadMessageToFrontInTransaction,
   releaseQueuedMessageClaim,
   releaseQueuedThreadMessageEditHold,
@@ -86,6 +87,7 @@ function enqueue(
     sendAt: null,
     payload: { kind: "inline" },
     systemNotice: null,
+    senderUserId: null,
     ...overrides,
   });
 }
@@ -277,6 +279,7 @@ export const QUEUED_THREAD_MESSAGES_COST_CASES: readonly QueryCostCase[] = [
     run: (db, fixture) =>
       db.transaction((tx) =>
         createQueuedThreadMessageInTransaction(tx, {
+          senderUserId: null,
           ...EXECUTION,
           threadId: fixture.threadId,
           content: [
@@ -561,6 +564,14 @@ export const QUEUED_THREAD_MESSAGES_COST_CASES: readonly QueryCostCase[] = [
       listThreadIdsWithHostOfflineQueueWaits(db, fixture.hostId),
   },
   {
+    name: `${QUEUED}#listThreadIdsWithProvisioningQueueWaitsForProvider`,
+    prepare: (db, fixture) => {
+      fillQueues(db, fixture, { waitingOn: { kind: "provisioning" } });
+    },
+    run: (db) =>
+      listThreadIdsWithProvisioningQueueWaitsForProvider(db, "query-costs"),
+  },
+  {
     name: `${QUEUED}#listThreadIdsWithAppUpdateQueueWaits`,
     prepare: (db, fixture) => {
       fillQueues(db, fixture, { waitingOn: { kind: "app-update" } });
@@ -644,7 +655,7 @@ export const QUEUED_THREAD_MESSAGES_COST_CASES: readonly QueryCostCase[] = [
         claims: claimedGroup.map(({ id, claimToken }) => ({ id, claimToken })),
         threadId: fixture.threadId,
         waitingOn: { kind: "thread-busy" },
-        sendAt: null,
+        preserveSchedule: false,
         recheckAt: null,
       }),
   },

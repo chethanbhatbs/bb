@@ -98,7 +98,7 @@ function Probe({
 }) {
   const data = commitThreadAction.useData!({
     threadIds: threads.map((thread) => thread.id),
-    experimental_threads: threads,
+    threads,
   });
   const sdk = useSdk();
   const navigate = useBbNavigate();
@@ -280,7 +280,7 @@ describe("commit", () => {
     );
     expect(toast.error).toHaveBeenCalledWith("Commit failed", {
       id: "toast-1",
-      description: "Commit failed. Workspace is still starting.",
+      description: "Commit failed. Environment is still starting.",
     });
   });
 

@@ -1,3 +1,10 @@
+import {
+  collectAppSlots,
+  type CollectedAppSlot,
+  type CreateAppOutlet,
+} from "./app-slots.js";
+import type { ClientBinding } from "../client.js";
+import type { Transport } from "../service.js";
 import type { ComponentType } from "react";
 import { z } from "zod";
 import type {
@@ -12,6 +19,7 @@ import type {
   ExperimentalSidebarFooterDisclosureRegistration,
   ExperimentalSidebarFooterItemRegistration,
   PluginAppDefinition,
+  PluginAppBuilder,
   PluginContentScriptRegistration,
   PluginDiffRendererRegistration,
   ExperimentalComposerRegistration,
@@ -276,6 +284,14 @@ export interface CollectedThreadContextCardSectionRegistration extends Experimen
   legacyTitle: string | null;
 }
 
+export interface CollectedFileOpenerRegistration extends Omit<
+  PluginFileOpenerRegistration,
+  "experimental_filenames"
+> {
+  /** Lowercased `experimental_filenames`; empty when the plugin names none. */
+  filenames: readonly string[];
+}
+
 export type CollectedPluginProviderIconRegistration = Omit<
   PluginProviderIconRegistration,
   "providerKind"
@@ -332,7 +348,7 @@ type CollectedCommandShortcut = z.infer<
 
 const COMPOSER_COMMAND_SCOPES: ReadonlySet<unknown> = new Set<
   PluginComposerScope["kind"]
->(["thread", "queued-message", "new-thread"]);
+>(["thread", "queued-message", "new-thread", "threads"]);
 
 export type CollectedPluginCommandRegistration =
   | (Omit<PluginCommandRegistration, "defaultShortcut"> & {
@@ -602,6 +618,7 @@ function collectThreadContextItemCard(
 }
 
 export interface CollectedPluginAppRegistrations {
+  appSlots: CollectedAppSlot[];
   homepageSections: PluginHomepageSectionRegistration[];
   settingsSections: PluginSettingsSectionRegistration[];
   appOverlays: ExperimentalAppOverlayRegistration[];
@@ -630,7 +647,7 @@ export interface CollectedPluginAppRegistrations {
   threadContextCardSections: CollectedThreadContextCardSectionRegistration[];
   threadActions: PluginThreadActionRegistration<unknown>[];
   browserToolbarActions: ExperimentalPluginBrowserToolbarActionRegistration[];
-  fileOpeners: PluginFileOpenerRegistration[];
+  fileOpeners: CollectedFileOpenerRegistration[];
   sourceCodeRenderers: PluginSourceCodeRendererRegistration[];
   diffRenderers: PluginDiffRendererRegistration[];
   composers: ExperimentalComposerRegistration[];
@@ -735,13 +752,42 @@ function collectPanelAction<C, Run>(
   };
 }
 
+function directClient(client: ClientBinding): ClientBinding {
+  const products = Object.fromEntries(
+    Object.entries(client.products ?? {}).map(([key, product]) => {
+      if (!("byId" in product)) return [key, product];
+      const { byId: _, ...methods } = product;
+      return [key, methods];
+    }),
+  );
+  return {
+    products,
+    get threads() {
+      const threads = client.threads;
+      return { observe: (id: string) => threads.observe(id) };
+    },
+    bindPlugin: client.bindPlugin,
+    events: client.events,
+    service: client.service,
+    provide: client.provide,
+    observe: client.observe,
+  };
+}
+
 export function collectPluginAppRegistrations(
   definition: PluginAppDefinition,
   onWarning: (message: string) => void = (message) => console.warn(message),
+  createOutlet: CreateAppOutlet = () =>
+    ({ children }) =>
+      children ?? null,
+  transport?: Transport,
+  client?: ClientBinding,
+  scope?: { pluginId: string; capture(context: object): void },
 ): CollectedPluginAppRegistrations {
   const commandShortcutSchema = createCommandShortcutSchema();
   const sidebarFooterItems: CollectedSidebarFooterItem[] = [];
   const collected: CollectedPluginAppRegistrations = {
+    appSlots: [],
     homepageSections: [],
     settingsSections: [],
     appOverlays: [],
@@ -1055,7 +1101,7 @@ export function collectPluginAppRegistrations(
     },
   };
 
-  definition.setup({
+  const builder: PluginAppBuilder = {
     commands: { register: registerCommand },
     slots: {
       ...legacySlotAliases,
@@ -1578,10 +1624,31 @@ export function collectPluginAppRegistrations(
           }
           return extension;
         });
+        const rawFilenames = registration.experimental_filenames ?? [];
+        if (!Array.isArray(rawFilenames)) {
+          throw new Error(
+            `${kind}: "experimental_filenames" must be an array of file names`,
+          );
+        }
+        const filenames = rawFilenames.map((filename) => {
+          if (
+            typeof filename !== "string" ||
+            filename === "." ||
+            filename === ".." ||
+            !/^[^/\\\0]+$/.test(filename) ||
+            filename.replaceAll("*", "") === ""
+          ) {
+            throw new Error(
+              `${kind}: experimental_filenames must be file names or "*" patterns without "/" or "\\", with at least one character besides "*", got ${JSON.stringify(filename)}`,
+            );
+          }
+          return filename.toLowerCase();
+        });
         collected.fileOpeners.push({
           id,
           title: requireNonEmptyString(kind, "title", registration.title),
           extensions,
+          filenames,
           component: requireComponent(kind, registration.component),
         });
       },
@@ -1704,9 +1771,22 @@ export function collectPluginAppRegistrations(
       experimental_timelineRenderer(registration) {
         const kind = "slots.experimental_timelineRenderer";
         const itemKind = requireTimelineRendererKind(kind, registration?.kind);
-        requireUniqueId(kind, seenIds.timelineRenderer, itemKind);
+        const ownsTool = optionalFunction(
+          kind,
+          "ownsTool",
+          registration.ownsTool,
+        );
+        if (ownsTool !== undefined && itemKind !== "tool") {
+          throw new Error(`${kind}: "ownsTool" is only for kind "tool"`);
+        }
+        requireUniqueId(
+          kind,
+          seenIds.timelineRenderer,
+          ownsTool === undefined ? itemKind : `${itemKind}:ownsTool`,
+        );
         collected.timelineRenderers.push({
           kind: itemKind,
+          ...(ownsTool === undefined ? {} : { ownsTool }),
           component: requireComponent(kind, registration.component),
         });
       },
@@ -1788,7 +1868,35 @@ export function collectPluginAppRegistrations(
         collected.contentScripts.push({ id, mount: registration.mount });
       },
     },
-  });
+  };
+  if (
+    "apiVersion" in definition &&
+    definition.apiVersion === "context-preview.1"
+  ) {
+    const setup: (
+      builder: PluginAppBuilder,
+      slots: ReturnType<typeof collectAppSlots>,
+      transport?: Transport,
+      client?: ClientBinding,
+      capture?: (context: object) => void,
+    ) => void = definition.setup;
+    setup(
+      builder,
+      collectAppSlots(
+        collected.appSlots,
+        createOutlet,
+        builder,
+        scope?.pluginId,
+      ),
+      transport,
+      client && "direct" in definition && definition.direct === true
+        ? directClient(client)
+        : client,
+      scope?.capture,
+    );
+  } else {
+    definition.setup(builder);
+  }
 
   attachLegacySidebarHeaders(
     collected.experimentalSidebarNavigations,

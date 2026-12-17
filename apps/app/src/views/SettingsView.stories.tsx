@@ -12,6 +12,7 @@ import {
   type ExperimentUpdates,
   defaultAppSettings,
   type AppSettings,
+  type PluginThemeMeta,
 } from "@bb/domain";
 import type {
   WorkspaceOpenTarget,
@@ -112,6 +113,16 @@ const connectedTargets: WorkspaceOpenTarget[] = [
   terminalTarget,
   defaultAppTarget,
 ];
+
+const themePackPalettes: PluginThemeMeta[] = Array.from(
+  { length: 180 },
+  (_, index) => ({
+    id: `plugin:theme-pack:palette-${index + 1}`,
+    pluginId: "theme-pack",
+    name: `Palette ${index + 1}`,
+    description: null,
+  }),
+);
 
 function useSettingsStoryState() {
   const [themePreference, setThemePreference] =
@@ -230,7 +241,6 @@ function GeneralSettingsStory({
           state.setNavigateToThreadAfterCreate
         }
         onOpenLinksInAppBrowserChange={state.setOpenLinksInAppBrowser}
-        onReplaySetupGuide={() => {}}
         onRewriteLocalhostLinksChange={state.setRewriteLocalhostLinks}
         onSteerActiveThreadOnEnterChange={state.setSteerActiveThreadOnEnter}
         openLinksInAppBrowser={state.openLinksInAppBrowser}
@@ -275,7 +285,7 @@ function AppearanceSettingsStory() {
       appearance={state.appearance}
       appearanceDisabled={false}
       customThemes={["Monochrome Lab", "Low Contrast"]}
-      pluginThemes={[]}
+      pluginThemes={themePackPalettes}
       faviconColor={state.appearance.faviconColor}
       onAppearanceThemeChange={(themeId) =>
         state.setAppearance((current) => ({ ...current, themeId }))
@@ -405,7 +415,12 @@ function SettingsStoryContent({ route }: { route: SettingsStoryRoute }) {
     case "marketplaces":
       return <MarketplacesSettingsSection />;
     case "community":
-      return <CommunitySettingsSection />;
+      return (
+        <CommunitySettingsSection
+          setupGuideDisabled={false}
+          onReplaySetupGuide={() => undefined}
+        />
+      );
     case "archived":
       return <ArchivedThreadsSettingsSection />;
     case "general":

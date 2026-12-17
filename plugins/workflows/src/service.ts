@@ -77,6 +77,7 @@ import {
   readRetryHandoff,
   RETRY_DECISION_WAIT_MS,
   type RetryHandoff,
+  type ReadDecision,
 } from "./retry-handoff.js";
 import { parseStoredAgentOptions } from "./validation.js";
 import { prepareWorkflowSource } from "./workflow-input.js";
@@ -400,7 +401,19 @@ export interface WorkflowRunInspectionPage {
 }
 
 export function createWorkflowService(
-  bb: BbPluginApi,
+  {
+    legacy: bb,
+    pluginId,
+    providers: directory,
+    refresh,
+    readDecision,
+  }: {
+    legacy: BbPluginApi;
+    pluginId: string;
+    providers: import("./workflow-input.js").ProviderReads;
+    readDecision: ReadDecision;
+    refresh(threadId: string): void;
+  },
   db: Db,
   initialSettings: WorkflowSettings = DEFAULT_WORKFLOW_SETTINGS,
 ): WorkflowService {
@@ -444,7 +457,7 @@ export function createWorkflowService(
   }
 
   function publishRunsChanged(originThreadId: string): void {
-    bb.rpc.experimental_invalidate([`runs:${originThreadId}`]);
+    refresh(originThreadId);
     wakeWorker();
   }
 
@@ -515,7 +528,7 @@ export function createWorkflowService(
     let offset = 0;
     while (true) {
       const threads = await bb.sdk.threads.list({
-        originPluginId: bb.pluginId,
+        originPluginId: pluginId,
         includeHidden: true,
         archived: false,
         limit: 100,
@@ -642,7 +655,7 @@ export function createWorkflowService(
       }
       if (previous.environmentId !== origin.environmentId) {
         throw new Error(
-          `Cannot resume workflow run ${input.resumedFromRunId} from a different environment or workspace`,
+          `Cannot resume workflow run ${input.resumedFromRunId} from a different environment or folder`,
         );
       }
     }
@@ -749,7 +762,7 @@ export function createWorkflowService(
       model: run.originModel,
       reasoningLevel: run.originReasoningLevel,
     };
-    const providers = await bb.sdk.providers.list({
+    const providers = await directory.list({
       environmentId: run.environmentId,
     });
     throwIfCancelled(signal);
@@ -761,7 +774,7 @@ export function createWorkflowService(
         `Provider ${JSON.stringify(requested.provider)} is not available on this workflow host`,
       );
     }
-    const catalog = await bb.sdk.providers.models({
+    const catalog = await directory.models({
       environmentId: run.environmentId,
       providerId: requested.provider,
       selectedModel: requested.model,
@@ -789,7 +802,9 @@ export function createWorkflowService(
     );
     if (reasoningLevel === null) {
       throw new Error(
-        `Reasoning level ${JSON.stringify(requested.reasoningLevel)} is not supported by ${requested.provider}/${requested.model}`,
+        model.reasoningDiscovery === "unknown"
+          ? `Could not verify reasoning level ${JSON.stringify(requested.reasoningLevel)} for ${requested.provider}/${requested.model}`
+          : `Reasoning level ${JSON.stringify(requested.reasoningLevel)} is not supported by ${requested.provider}/${requested.model}`,
       );
     }
     const permissionMode = executionValuesSchema.shape.permissionMode.parse(
@@ -1071,7 +1086,7 @@ export function createWorkflowService(
     while (true) {
       let handoff: RetryHandoff;
       try {
-        handoff = await readRetryHandoff(bb, {
+        handoff = await readRetryHandoff(bb, readDecision, {
           threadId,
           failedAt,
           now: Date.now(),
@@ -1110,7 +1125,7 @@ export function createWorkflowService(
         } else if (
           current.status === "error" &&
           (
-            await readRetryHandoff(bb, {
+            await readRetryHandoff(bb, readDecision, {
               threadId,
               failedAt: Date.now(),
               now: Date.now(),
@@ -1566,6 +1581,7 @@ export function createWorkflowService(
         const prepareAndLaunch = async () => {
           const prepared = await prepareWorkflowSource(
             bb,
+            directory,
             { projectId: run.projectId, environmentId: run.environmentId },
             workflowReferenceToSourceInput(reference),
           );

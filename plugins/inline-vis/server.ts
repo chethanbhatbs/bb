@@ -7,7 +7,6 @@ import {
   experimental_isHostPathWithin as isHostPathWithin,
   defineRpcContract,
   type BbPluginApi,
-  type MarkdownProps,
 } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import { inlineLocalAssets, type ReadLocalAsset } from "./assets.js";
@@ -98,7 +97,7 @@ const previewTargetSchema = z.discriminatedUnion("kind", [
     .strict(),
 ]);
 
-type PreviewTarget = z.infer<typeof previewTargetSchema>;
+export type PreviewTarget = z.infer<typeof previewTargetSchema>;
 
 interface PreviewRoot {
   rootPath: string;
@@ -186,7 +185,7 @@ export default async function plugin(bb: BbPluginApi) {
     });
     if (environment.path === null || environment.hostId === null) {
       throw new Error(
-        "This environment has no workspace path — inline-vis needs a live environment.",
+        "This environment has no folder path — inline-vis needs a live environment.",
       );
     }
     return { rootPath: environment.path, hostId: environment.hostId };
@@ -206,7 +205,7 @@ export default async function plugin(bb: BbPluginApi) {
     async preparePreview({ threadId, file, source, embedAssets }) {
       let rootPath: string;
       let hostId: string;
-      let target: NonNullable<MarkdownProps["experimental_document"]>["target"];
+      let target: PreviewTarget;
 
       if (source === "thread-storage") {
         ({ rootPath, hostId } = await threadStorageRoot(threadId));
@@ -228,14 +227,14 @@ export default async function plugin(bb: BbPluginApi) {
           typeof environment?.path === "string" ? environment.path : null;
         if (!environment || !workspacePath) {
           throw new Error(
-            "This thread has no workspace path — inline-vis needs a live environment.",
+            "This thread has no folder path — inline-vis needs a live environment.",
           );
         }
         const workspaceHostId =
           typeof environment?.hostId === "string" ? environment.hostId : null;
         if (!workspaceHostId) {
           throw new Error(
-            "This thread's environment has no hostId — cannot read workspace files.",
+            "This thread's environment has no hostId — cannot read its files.",
           );
         }
         rootPath = workspacePath;

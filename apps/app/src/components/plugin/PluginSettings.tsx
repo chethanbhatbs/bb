@@ -23,14 +23,18 @@ import {
   ResourceDetailStack,
 } from "@bb/shared-ui/resource-list";
 import { PluginIcon } from "@/components/plugin/PluginIcon";
+import { PluginNameTagSlot } from "@/components/plugin/management/PluginNameTag";
+import { splitPluginDisplayName } from "@bb/domain/plugin-display-name";
 import { applyPluginSettingsView } from "@/hooks/cache-owners/plugin-cache-owner";
 import {
-  updatePluginSettings,
   usePluginList,
-  usePluginSettingsView,
   type PluginListItem,
-  type PluginSettingFieldDescriptor,
 } from "@/hooks/queries/plugin-settings-queries";
+import {
+  updatePluginSettings,
+  usePluginSettingsView,
+  type PluginSettingFieldDescriptor,
+} from "@/hooks/queries/plugin-management-queries";
 import { useSidebarNavigation } from "@/hooks/queries/sidebar-navigation-query";
 import { usePluginSlotKind } from "@/lib/plugin-slots";
 import { arePluginSettingsAvailable } from "@/lib/plugin-settings-availability";
@@ -48,8 +52,14 @@ const INVALID_NUMBER_DRAFT = Symbol();
 const MULTILINE_TEXTAREA_CLASS =
   "max-h-96 min-h-32 w-full resize-y overflow-y-auto font-mono text-xs field-sizing-content";
 function multilineRows(value: string): number {
-  const lines = value.split("\n").length;
-  return Math.min(MULTILINE_MAX_ROWS, Math.max(MULTILINE_MIN_ROWS, lines + 1));
+  let rows = 2;
+  for (let start = 0; rows < MULTILINE_MAX_ROWS;) {
+    const end = value.indexOf("\n", start);
+    if (end === -1) break;
+    rows += 1;
+    start = end + 1;
+  }
+  return Math.max(MULTILINE_MIN_ROWS, rows);
 }
 
 function isMultilineSetting(descriptor: PluginSettingFieldDescriptor): boolean {
@@ -308,6 +318,8 @@ function AutosavingPluginSetting({
 }: AutosavingPluginSettingProps) {
   const queryClient = useQueryClient();
   const messageId = useId();
+  const savesOnChange =
+    descriptor.type !== "string" && descriptor.type !== "number";
   const initialDraft = initialSettingDraft(descriptor, storedValue);
   const [draftState, setDraftState] = useState({
     value: initialDraft,
@@ -352,7 +364,11 @@ function AutosavingPluginSetting({
     syncedInputs.isPending !== syncInputs.isPending
   ) {
     setSyncedInputs(syncInputs);
-    if (!draftState.hasNewerDraft && !save.isPending && !save.isError) {
+    if (
+      !draftState.hasNewerDraft &&
+      !save.isPending &&
+      (!save.isError || savesOnChange)
+    ) {
       const value =
         save.isSuccess && syncedInputs.initialDraft === initialDraft
           ? initialSettingDraft(descriptor, save.data.values[settingKey])
@@ -364,11 +380,10 @@ function AutosavingPluginSetting({
   function changeDraft(value: string | boolean): void {
     setDraftState({
       value,
-      hasNewerDraft:
-        descriptor.type === "string" || descriptor.type === "number",
+      hasNewerDraft: !savesOnChange,
     });
     if (!save.isPending) save.reset();
-    if (descriptor.type !== "string" && descriptor.type !== "number") {
+    if (savesOnChange) {
       save.mutate(value);
     }
   }
@@ -454,6 +469,7 @@ function AutosavingPluginSetting({
 export function PluginSettingsForm({ pluginId }: { pluginId: string }) {
   const viewQuery = usePluginSettingsView(pluginId, { enabled: true });
   const view = viewQuery.data ?? null;
+  if (viewQuery.isPending) return <PluginSettingsFieldsSkeleton />;
   if (view === null || Object.keys(view.schema).length === 0) return null;
 
   return (
@@ -484,6 +500,16 @@ function PluginSettingsFieldSkeleton() {
   );
 }
 
+function PluginSettingsFieldsSkeleton() {
+  return (
+    <div className="space-y-4" role="status" aria-busy="true">
+      <span className="sr-only">Loading plugin settings…</span>
+      <PluginSettingsFieldSkeleton />
+      <PluginSettingsFieldSkeleton />
+    </div>
+  );
+}
+
 function PluginSettingsPageSkeleton() {
   return (
     <div
@@ -494,6 +520,9 @@ function PluginSettingsPageSkeleton() {
     >
       <span className="sr-only">Loading plugin settings…</span>
       <div aria-hidden>
+        <div className="mb-3 flex h-7 items-center">
+          <Skeleton className="h-3 w-24" />
+        </div>
         <header className="flex items-start justify-between gap-4">
           <div className="flex min-w-0 items-start gap-3">
             <Skeleton className="size-9 shrink-0" />
@@ -611,6 +640,7 @@ function PluginSettingsContent({
   const hasAvailableSettings =
     plugin.hasSettings ||
     settingsSections.some((section) => section.pluginId === plugin.id);
+  const title = splitPluginDisplayName(plugin.name ?? plugin.id);
   return (
     <div className="mx-auto w-full max-w-3xl">
       <PluginSettingsDetailsLink
@@ -627,8 +657,9 @@ function PluginSettingsContent({
             />
           </div>
           <div className="min-w-0">
-            <h1 className="truncate text-lg font-semibold text-foreground">
-              {plugin.name ?? plugin.id}
+            <h1 className="flex min-w-0 items-center gap-2 text-lg font-semibold text-foreground">
+              <span className="min-w-0 truncate">{title.name}</span>
+              {title.tag ? <PluginNameTagSlot tag={title.tag} /> : null}
             </h1>
             {plugin.description ? (
               <ExpandableText className="text-xs text-subtle-foreground">

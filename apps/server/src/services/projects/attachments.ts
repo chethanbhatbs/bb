@@ -1,8 +1,10 @@
+import { createHash } from "node:crypto";
 // oxlint-disable-next-line no-restricted-imports
 import { renameSync } from "node:fs";
 import { createFileStreamResponse } from "../files/file-stream-response.js";
 import { createLocalFileSource } from "../files/local-file-source.js";
 import {
+  acquireProjectAttachmentOwnership,
   claimUnreadyProjectAttachmentDeletion,
   getProjectAttachment,
   getProjectAttachmentBackfill,
@@ -313,6 +315,50 @@ export async function storeAttachment(
   };
 }
 
+const AGENT_ATTACHMENT_DIRECTORY = "agent";
+const AGENT_ATTACHMENT_DIGEST_LENGTH = 32;
+
+export interface ThreadAttachmentWrite {
+  projectId: string;
+  threadId: string;
+  name: string;
+  mimeType: string | null;
+  bytes: Uint8Array;
+}
+
+export async function storeThreadAttachment(
+  db: DbConnection,
+  dataDir: string,
+  write: ThreadAttachmentWrite,
+): Promise<{ path: string }> {
+  if (write.bytes.length > PROMPT_ATTACHMENT_MAX_BYTES) {
+    throw new ApiError(
+      400,
+      "invalid_request",
+      `${write.name} is ${formatMegabytes(write.bytes.length)}MB, over the ${formatMegabytes(
+        PROMPT_ATTACHMENT_MAX_BYTES,
+      )}MB attachment limit`,
+    );
+  }
+  const digest = createHash("sha256")
+    .update(write.bytes)
+    .digest("hex")
+    .slice(0, AGENT_ATTACHMENT_DIGEST_LENGTH);
+  const name = portableFilename(write.name, "");
+  const storedPath = `${AGENT_ATTACHMENT_DIRECTORY}/${digest}/${name}`;
+  await writeInventoriedAttachment(
+    db,
+    dataDir,
+    write.projectId,
+    storedPath,
+    Buffer.from(write.bytes.buffer, write.bytes.byteOffset, write.bytes.length),
+    name,
+    write.mimeType,
+  );
+  acquireProjectAttachmentOwnership(db, write.threadId, [storedPath]);
+  return { path: storedPath };
+}
+
 interface StoredAttachmentContent {
   content: Buffer;
   etag: string;
@@ -369,6 +415,69 @@ export async function readTextAttachmentPrefix(
     return new TextDecoder().decode(buffer.subarray(0, bytesRead), {
       stream: true,
     });
+  } finally {
+    await handle.close();
+  }
+}
+
+export interface AttachmentRange {
+  offset?: number;
+  length?: number;
+}
+
+export async function readAttachmentRange(
+  db: DbConnection,
+  dataDir: string,
+  projectId: string,
+  relativePath: string,
+  range: AttachmentRange,
+): Promise<{
+  name: string;
+  mimeType: string | null;
+  sizeBytes: number;
+  bytes: Uint8Array;
+}> {
+  const path = resolveAttachmentPath(
+    projectAttachmentDir(dataDir, projectId),
+    relativePath,
+  );
+  const row = getProjectAttachment(
+    db,
+    projectId,
+    canonicalProjectAttachmentPath(relativePath),
+  );
+  if (!row || row.readyAt === null || row.deletionClaimedAt !== null) {
+    throw new ApiError(404, "invalid_request", "Attachment not found");
+  }
+  const handle = await open(path, "r").catch(() => null);
+  if (handle === null) {
+    throw new ApiError(404, "invalid_request", "Attachment not found");
+  }
+  try {
+    const sizeBytes = (await handle.stat()).size;
+    const offset = Math.min(Math.max(0, range.offset ?? 0), sizeBytes);
+    const length = Math.min(
+      Math.max(0, range.length ?? sizeBytes),
+      sizeBytes - offset,
+    );
+    const bytes = Buffer.alloc(length);
+    let read = 0;
+    while (read < length) {
+      const { bytesRead } = await handle.read(
+        bytes,
+        read,
+        length - read,
+        offset + read,
+      );
+      if (bytesRead === 0) break;
+      read += bytesRead;
+    }
+    return {
+      name: row.originalName,
+      mimeType: row.mimeType ?? (mimeTypes.lookup(path) || null),
+      sizeBytes,
+      bytes: new Uint8Array(bytes.buffer, bytes.byteOffset, read),
+    };
   } finally {
     await handle.close();
   }

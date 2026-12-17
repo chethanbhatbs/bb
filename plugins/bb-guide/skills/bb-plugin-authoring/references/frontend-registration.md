@@ -1,5 +1,59 @@
 # Frontend registration and major surfaces
 
+## Frontend Context preview
+
+SDK `>=0.6.313` bundles the plugin helper. For plugin `board`:
+
+```tsx
+import { definePlugin } from "@get-bb/plugin-sdk/next";
+import { defineSlot, settingsSection } from "@get-bb/plugin-sdk/next/app";
+
+export default definePlugin({
+  runtime: "app",
+  inject: ["slots"],
+  apply(ctx) {
+    const items = defineSlot<{ label: string }>("board:items");
+    const Items = ctx.slots.declare(items);
+    ctx.slots.register(settingsSection, {
+      id: "settings",
+      component: () => <Items input={{ label: "Board" }}>No items</Items>,
+    });
+  },
+});
+```
+
+Share the slot contract when possible; do not import the owner's UI. A string target still works:
+
+```tsx
+import { definePlugin } from "@get-bb/plugin-sdk/next";
+export default definePlugin({
+  runtime: "app",
+  inject: ["slots"],
+  apply(ctx) {
+    ctx.slots.register("board:items", {
+      id: "summary",
+      order: 10,
+      component: ({ label }: { label: string }) => <span>{label} summary</span>,
+    });
+  },
+});
+```
+
+The host supplies the owner's plugin id. Only the declaring generation can
+render the outlet. Registrations may arrive first; their components mount with
+their own plugin identity, CSS, error boundary and hooks. Removing an owner
+unmounts its subtree, not other plugins. React effects belong in components.
+Use `ctx.effect("id", ({ signal }) => start(signal))` for entry-wide work:
+return a disposer as for a content script. Keep `apply` synchronous.
+
+Lower order comes first (default 0), then plugin id, then registration order.
+Pass `exclude={["other-plugin"]}` to omit contributors by plugin id. With
+`declare("items", { mode: "single" })` only the first remaining entry mounts.
+Children are the fallback when none match. Use a new local slot id for
+incompatible props. Never pass a bound SDK client or secrets as props.
+
+See client-context.md for typed React hooks and navigation.
+
 ## Frontend (`bb.app` entry)
 
 `app.tsx` default-exports `definePluginApp` from `@get-bb/plugin-sdk/app`.
@@ -75,7 +129,11 @@ export default definePluginApp((app) => {
     component: IssuePanel,
     run: async ({ threadId, panel }) => {
       panel.openTab({
-        tab: { id: "issue", context: { kind: "thread" }, availability: "action" },
+        tab: {
+          id: "issue",
+          context: { kind: "thread" },
+          availability: "action",
+        },
         title: `Issue for ${threadId}`,
       });
     },
@@ -188,7 +246,7 @@ export default definePluginApp((app) => {
 ### A button in the thread header
 
 A thread action with `placement: "header"` is a button in the open thread's
-header after the workspace's Open button: `icon` and `label`, `detail` as its
+header after the folder's Open button: `icon` and `label`, `detail` as its
 tooltip, red for `variant: "destructive"`; several share a split button. On
 phones and narrow split panes it folds into the thread menu, at the top. It
 never appears in other menus, the quick-action picker, or
@@ -198,9 +256,18 @@ not apply. Header buttons do not show `choices`. bb's Git plugin registers
 Commit this way.
 
 ```tsx
-app.slots.experimental_threadAction({ id: "deploy", title: "Deploy", icon: "Rocket", group: "deploy", placement: "header",
+app.slots.experimental_threadAction({
+  id: "deploy",
+  title: "Deploy",
+  icon: "Rocket",
+  group: "deploy",
+  placement: "header",
   useData: ({ threadIds }) => useDeployable(threadIds),
-  item: ({ thread, data }) => data.has(thread.id) ? { label: "Deploy", icon: "Rocket", run: () => openDeploy(thread.id) } : null });
+  item: ({ thread, data }) =>
+    data.has(thread.id)
+      ? { label: "Deploy", icon: "Rocket", run: () => openDeploy(thread.id) }
+      : null,
+});
 ```
 
 `app.slots.experimental_threadHeaderAction` is retired: existing callers keep
@@ -214,14 +281,29 @@ own rows and sections are registrations of the same `{ id, group, order?,
 component }` shape, drawn with the SDK's Info components (frontend-components.md).
 
 ```tsx
-app.slots.experimental_threadInfoSection({ id: "automations", group: SECTION_GROUPS.related, order: 0, component: Automations });
+app.slots.experimental_threadInfoSection({
+  id: "automations",
+  group: SECTION_GROUPS.related,
+  order: 0,
+  component: Automations,
+});
 function Automations({ threadId }: ExperimentalThreadInfoProps) {
   const items = useItems(threadId);
   if (items.length === 0) return null;
   return (
     <InfoSection label="Automations" count={items.length}>
-      <InfoList items={items} getKey={(item) => item.id} limit={3}
-        renderItem={(item) => <InfoListRow leading={<Glyph />} name={item.name} onSelect={() => openAutomation(item.id)} />} />
+      <InfoList
+        items={items}
+        getKey={(item) => item.id}
+        limit={3}
+        renderItem={(item) => (
+          <InfoListRow
+            leading={<Glyph />}
+            name={item.name}
+            onSelect={() => openAutomation(item.id)}
+          />
+        )}
+      />
     </InfoSection>
   );
 }
@@ -229,9 +311,17 @@ function Automations({ threadId }: ExperimentalThreadInfoProps) {
 
 Components receive `{ threadId, projectId, environment }` and mount once per
 visible thread; `environment` is `{ id }` taken from the thread, null only when
-the thread has no environment. Read state the way bb's rows do:
+the thread has no environment. A thread whose agent runs on the bb server has
+none and works in the environments it made: read their ids from
+`experimental_useThread(threadId).thread.workEnvironmentIds` (ready ones first,
+then the newest) and each one with `experimental_useEnvironment(id)`. Read
+state the way bb's rows do:
 `experimental_useThread(threadId)`, `experimental_useEnvironment(environment.id)`
-(the environment plus bb's `label` and its machine `host`) and
+(the environment plus bb's `label`, its `workspaceTag` such as
+`bee:app/bb/fix-login`, its `unavailableLabel` such as "Paused" or "Offline",
+null when it can be used, and its machine `host`; bb refuses a read from
+a machine that is paused or offline rather than resuming it, so show
+`unavailableLabel` instead of asking) and
 `experimental_useThreadStorageFiles(threadId, { enabled })` (`enabled: false`
 pauses it while hidden); all three share bb's caches and
 return `{ status, ... }` with `loading`/`ready`/`notFound` or `error`. Return
@@ -245,6 +335,14 @@ sort it where its string falls. Inside a section slot `experimental_InfoSection`
 remembers it per registration. A crash removes only that row or section.
 `experimental_ThreadInfo` is the whole Info body (bb's tab registers it as its
 component); register it in a thread tab of your own to show the same rows.
+`experimental_ThreadInfoEnvironmentRows` (a row's props) draws only the rows in
+the environment, pull request and git groups, bb's Environment, Machine and
+Directory rows included, for the `environment` you pass. bb's Info tab draws a
+thread's own environment with it, and the Git plugin's Worktrees section draws
+each worktree of a thread without an environment with it, so a worktree reads
+like a thread running in it. Pass `omitRows` (`"environment"`,
+`"machine"`) to leave out those of bb's rows when your own headings already
+say what they say. It draws rows alone: put it in a column.
 
 ### Context beside a thread's composer
 

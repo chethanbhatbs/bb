@@ -1,16 +1,21 @@
+import { useThreads } from "@/hooks/queries/thread-queries";
 import { createCoreComposerActions } from "@/lib/plugin-composer-handle";
-import {
-  readPendingAttachmentUploads,
-  usePendingAttachmentUploads,
-} from "./usePendingAttachmentUploads";
+import { usePendingAttachmentUploads } from "./usePendingAttachmentUploads";
 import {
   useInitialPromptDraft,
   type InitialPromptSeed,
 } from "./mentions/initial-prompt-draft";
 import { ProviderRequirementBanner } from "./banner/ProviderRequirementBanner";
+import {
+  findServerPlacedProvider,
+  resolveServerPlacedSignInPrompt,
+  SERVER_PLACED_NO_PROJECT_ICON,
+  SERVER_PLACED_NO_PROJECT_LABEL,
+  SERVER_PLACED_THREAD_ENVIRONMENT,
+} from "./server-placed-provider";
 import { Button } from "@bb/shared-ui/button";
 import { recordTelemetryEvent } from "@/components/onboarding/onboarding-telemetry";
-import { operationFailureReason } from "@/components/onboarding/onboarding-model";
+import { operationFailureReason } from "@/components/onboarding/operation-failure-reason";
 import { getSettingsTargetPath } from "@/components/settings/settings-sections";
 import {
   useCallback,
@@ -88,10 +93,9 @@ import {
 import { newThreadEnvironmentArgsToSeed } from "@/components/plugin/new-thread-environment-seed";
 import { PluginSlotMount } from "@/components/plugin/PluginSlotMount";
 import { usePluginSlotKind } from "@/lib/plugin-slots";
-import { useUploadPromptAttachment } from "@/hooks/mutations/project-mutations";
 import { useSystemEnvironmentProviders } from "@/hooks/queries/environment-provider-queries";
 import { useSystemMachineProviders } from "@/hooks/queries/machine-provider-queries";
-import { usePluginList } from "@/hooks/queries/plugin-settings-queries";
+import { usePluginShellSummary } from "@/hooks/queries/plugin-shell-summary-queries";
 import {
   selectHosts,
   selectPrimaryHost,
@@ -118,6 +122,7 @@ import {
   type PromptMentionSource,
 } from "@/hooks/usePromptMentions";
 import { usePromptBoxMachinePreference } from "@/hooks/thread-creation-options/persisted-selection-fields";
+import type { ProviderRouting } from "@/hooks/thread-creation-options/selection-state";
 import { useThreadCreationOptions } from "@/hooks/useThreadCreationOptions";
 import { useComposerTextEffects } from "@/lib/composer-text-effects";
 import { getMutationErrorMessage } from "@/lib/mutation-errors";
@@ -345,6 +350,7 @@ export interface ResolveNewThreadSubmitDisabledReasonArgs {
   isSubmitting: boolean;
   isUploading: boolean;
   modelLoadError: SystemExecutionOptionsModelLoadError | null;
+  signInRequiredMessage?: string | null;
   projectDefaultsStatus: ProjectDefaultsState["status"];
   projectDefaultsUnavailable: boolean;
   promptInputEmpty: boolean;
@@ -370,6 +376,8 @@ export function resolveNewThreadSubmitDisabledReason(
   return resolveNewThreadBlocker(args)?.message ?? null;
 }
 
+const UPLOADING_ATTACHMENTS = "Uploading attachments...";
+
 export function resolveNewThreadBlocker({
   environmentProviderInputsBlocker,
   environmentSetupRequiredReason,
@@ -378,6 +386,7 @@ export function resolveNewThreadBlocker({
   isSubmitting,
   isUploading,
   modelLoadError,
+  signInRequiredMessage = null,
   projectDefaultsStatus,
   projectDefaultsUnavailable,
   promptInputEmpty,
@@ -391,7 +400,7 @@ export function resolveNewThreadBlocker({
   if (isCopyingAttachments) {
     return pending("Moving attachments to the selected project...");
   }
-  if (isUploading) return pending("Uploading attachments...");
+  if (isUploading) return pending(UPLOADING_ATTACHMENTS);
   if (projectDefaultsUnavailable) {
     return projectDefaultsStatus === "error"
       ? {
@@ -424,6 +433,9 @@ export function resolveNewThreadBlocker({
             ? "sign_in"
             : "model_unavailable",
     };
+  }
+  if (signInRequiredMessage !== null) {
+    return { message: signInRequiredMessage, reason: "sign_in" };
   }
   if (!selectedThreadModel) {
     return { message: "Select a model.", reason: "model_selection" };
@@ -614,66 +626,6 @@ async function applyNewThreadComposerSelection(
   return readNewThreadComposerSelection(state);
 }
 
-async function uploadNewThreadAttachments({
-  files,
-  projectId,
-  promptDraft,
-  uploadPromptAttachment,
-  startUploads,
-  finishUploads,
-  currentUploadTargetRef,
-  setAttachmentError,
-}: {
-  files: File[];
-  projectId: string;
-  promptDraft: PromptDraftController;
-  uploadPromptAttachment: Pick<
-    ReturnType<typeof useUploadPromptAttachment>,
-    "mutateAsync"
-  >;
-  startUploads: ReturnType<typeof usePendingAttachmentUploads>["startUploads"];
-  finishUploads: ReturnType<
-    typeof usePendingAttachmentUploads
-  >["finishUploads"];
-  currentUploadTargetRef: RefObject<string>;
-  setAttachmentError: (error: string | null) => void;
-}): Promise<PromptDraftAttachment[]> {
-  const added: PromptDraftAttachment[] = [];
-  if (!projectId || files.length === 0) return added;
-  const capturedTarget = `${projectId}\0${promptDraft.storageKey}`;
-  setAttachmentError(null);
-  const uploads = startUploads(files);
-  try {
-    for (const upload of uploads) {
-      try {
-        const uploaded = await uploadPromptAttachment.mutateAsync({
-          projectId,
-          file: upload.file,
-        });
-        promptDraft.addAttachment(uploaded);
-        if (currentUploadTargetRef.current === capturedTarget) {
-          added.push(uploaded);
-        }
-      } catch (error) {
-        if (currentUploadTargetRef.current === capturedTarget) {
-          setAttachmentError(
-            getMutationErrorMessage({
-              error,
-              fallbackMessage: "Attachment upload failed",
-            }),
-          );
-        }
-        break;
-      } finally {
-        finishUploads([upload]);
-      }
-    }
-  } finally {
-    finishUploads(uploads);
-  }
-  return added;
-}
-
 async function moveDraftToProject({
   nextProjectId,
   projectId,
@@ -854,18 +806,47 @@ export function NewThreadComposer({
       ? null
       : new Map(hosts.map((host) => [host.id, host.name]));
   }, [availableHosts]);
+  const machineByHostId = useMemo(
+    () => new Map(availableHosts.map((host) => [host.id, host])),
+    [availableHosts],
+  );
+  const [requestedReuseOptions, setRequestedReuseOptions] = useState(false);
+  const hasPartialNavigation = sidebarNavigationQuery.data?.page !== undefined;
+  const projectThreadQuery = useThreads(
+    { projectId, archived: false },
+    {
+      enabled:
+        hasPartialNavigation &&
+        requestedReuseOptions &&
+        sidebarNavigationSettled,
+    },
+  );
   const projectThreads = useMemo(() => {
     const navigation = sidebarNavigationQuery.data;
     if (!navigation) return undefined;
+    if (hasPartialNavigation && projectThreadQuery.data !== undefined) {
+      return projectThreadQuery.data;
+    }
     if (isProjectless) return navigation.personalProject.threads;
     return navigation.projects.find((project) => project.id === projectId)
       ?.threads;
-  }, [isProjectless, projectId, sidebarNavigationQuery.data]);
+  }, [
+    hasPartialNavigation,
+    isProjectless,
+    projectId,
+    projectThreadQuery.data,
+    sidebarNavigationQuery.data,
+  ]);
   const reuseThreadOptionsLoading =
-    projectThreads === undefined && !sidebarNavigationSettled;
+    !sidebarNavigationSettled || projectThreadQuery.isLoading;
   const threadDerivedReuseOptions = useMemo(
-    () => buildReuseThreadOptions(projectThreads ?? [], worktreeHostNameById),
-    [projectThreads, worktreeHostNameById],
+    () =>
+      buildReuseThreadOptions(
+        projectThreads ?? [],
+        worktreeHostNameById,
+        machineByHostId,
+      ),
+    [projectThreads, worktreeHostNameById, machineByHostId],
   );
 
   const { providers: registeredEnvironmentProviders } =
@@ -917,7 +898,7 @@ export function NewThreadComposer({
     ],
   );
   const { providers: machineProviders } = useSystemMachineProviders();
-  const pluginList = usePluginList({ enabled: true });
+  const pluginList = usePluginShellSummary();
 
   const seedSignature = JSON.stringify([
     projectId,
@@ -953,6 +934,7 @@ export function NewThreadComposer({
   const selectedReuseEnvironmentRow =
     selectedReuseLookupId !== null &&
     selectedReuseEnvironmentQuery.data?.id === selectedReuseLookupId &&
+    selectedReuseEnvironmentQuery.data.projectId === projectId &&
     selectedReuseEnvironmentQuery.data.status !== "destroyed"
       ? selectedReuseEnvironmentQuery.data
       : null;
@@ -991,6 +973,7 @@ export function NewThreadComposer({
           selectedReuseEnvironmentRow.environmentProviderId ?? null,
         hostName:
           worktreeHostNameById?.get(selectedReuseEnvironmentRow.hostId) ?? null,
+        host: machineByHostId.get(selectedReuseEnvironmentRow.hostId) ?? null,
         threads: [],
       },
     ];
@@ -998,6 +981,7 @@ export function NewThreadComposer({
     selectedReuseEnvironmentRow,
     threadDerivedReuseOptions,
     worktreeHostNameById,
+    machineByHostId,
   ]);
   const { value: storedMachineId, setValue: setStoredMachineId } =
     usePromptBoxMachinePreference(projectId);
@@ -1080,7 +1064,7 @@ export function NewThreadComposer({
   );
 
   const resolveProviderRouting = useCallback(
-    (environmentSelectionValue: string) => {
+    (environmentSelectionValue: string): ProviderRouting => {
       const effectiveValue = resolveRootComposeEffectiveEnvironmentValue({
         environmentSelectionValue,
         environmentProviders,
@@ -1094,14 +1078,24 @@ export function NewThreadComposer({
       });
       const providerSelection = resolveProviderSelection(effectiveValue);
       if (providerSelection !== null) {
-        return providerSelection.machine?.type !== "existing"
-          ? {}
-          : { hostId: providerSelection.machine.hostId };
+        const { machine, provider } = providerSelection;
+        if (machine?.type === "existing") {
+          return { query: { hostId: machine.hostId }, newMachine: false };
+        }
+        return {
+          query: {},
+          newMachine:
+            provider.machineProviderId !== null || machine?.type === "new",
+        };
       }
       const parsed = parseEnvironmentValue(effectiveValue);
-      return parsed?.type === "reuse" && parsed.environmentId !== null
-        ? { environmentId: parsed.environmentId }
-        : {};
+      return {
+        query:
+          parsed?.type === "reuse" && parsed.environmentId !== null
+            ? { environmentId: parsed.environmentId }
+            : {},
+        newMachine: false,
+      };
     },
     [
       environmentProviders,
@@ -1197,6 +1191,22 @@ export function NewThreadComposer({
     sessionOptionSelections,
     setSessionOption,
   } = creationOptions;
+  const serverPlacedProvider = useMemo(
+    () =>
+      findServerPlacedProvider(creationOptions.providers, selectedProviderId),
+    [creationOptions.providers, selectedProviderId],
+  );
+  const offeredModelCount = modelOptions.length + moreModelOptions.length;
+  const serverPlacedSignInPrompt = useMemo(
+    () =>
+      resolveServerPlacedSignInPrompt({
+        provider: serverPlacedProvider,
+        isLoadingModels,
+        modelLoadFailed,
+        modelCount: offeredModelCount,
+      }),
+    [isLoadingModels, modelLoadFailed, offeredModelCount, serverPlacedProvider],
+  );
   const parsedEnvironmentSelection = parseEnvironmentValue(
     environmentSelectionValue,
   );
@@ -1423,7 +1433,7 @@ export function NewThreadComposer({
   const configurationPlugin =
     configurationMachineProvider === undefined
       ? undefined
-      : pluginList.data?.plugins.find(
+      : pluginList.data?.find(
           (plugin) => plugin.id === configurationMachineProvider.pluginId,
         );
   const setupRequiredProvider =
@@ -1678,40 +1688,43 @@ export function NewThreadComposer({
     if (!initialPromptDraft?.text) return;
     seedInitialPrompt(initialPromptDraft);
   }, [initialPromptDraft, seedInitialPrompt]);
-  const [attachmentError, setAttachmentError] = useState<string | null>(null);
   const [isCopyingAttachments, setIsCopyingAttachments] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const isCopyingAttachmentsRef = useRef(false);
   const isSubmittingRef = useRef(false);
-  const uploadPromptAttachment = useUploadPromptAttachment();
-  const uploadTargetKey = `${projectId}\0${promptDraft.storageKey}`;
-  const { pendingUploads, startUploads, finishUploads } =
-    usePendingAttachmentUploads(uploadTargetKey);
+  const {
+    pendingUploads,
+    getPendingCount,
+    startBatch,
+    attachmentError,
+    setAttachmentError,
+  } = usePendingAttachmentUploads(promptDraft, projectId);
   const isUploading = pendingUploads.length > 0;
-  const currentUploadTargetRef = useRef(uploadTargetKey);
-  useEffect(() => {
-    currentUploadTargetRef.current = uploadTargetKey;
-  }, [uploadTargetKey]);
   const handleAttachFiles = useCallback(
-    (files: File[]) =>
-      uploadNewThreadAttachments({
-        files,
-        projectId,
-        promptDraft,
-        uploadPromptAttachment,
-        startUploads,
-        finishUploads,
-        currentUploadTargetRef,
-        setAttachmentError,
-      }),
-    [
-      projectId,
-      promptDraft,
-      uploadPromptAttachment,
-      startUploads,
-      finishUploads,
-      setAttachmentError,
-    ],
+    async (files: File[]) => {
+      const batch = startBatch(files);
+      if (!batch) return [];
+      const added: PromptDraftAttachment[] = [];
+      for (const item of batch.uploads) {
+        try {
+          const uploaded = await batch.upload(item);
+          if (uploaded) added.push(uploaded);
+        } catch (error) {
+          batch.finish();
+          if (batch.isCurrent()) {
+            setAttachmentError(
+              getMutationErrorMessage({
+                error,
+                fallbackMessage: "Attachment upload failed",
+              }),
+            );
+          }
+          break;
+        }
+      }
+      return added;
+    },
+    [startBatch, setAttachmentError],
   );
   const changeProject = useCallback(
     async (nextProjectId: string | null): Promise<ProjectChangeOutcome> => {
@@ -1722,8 +1735,7 @@ export function NewThreadComposer({
       }
       if (
         isCopyingAttachmentsRef.current ||
-        readPendingAttachmentUploads(currentUploadTargetRef.current).length >
-          0 ||
+        getPendingCount() > 0 ||
         isSubmittingRef.current
       ) {
         return "refused";
@@ -1742,6 +1754,7 @@ export function NewThreadComposer({
       });
     },
     [
+      getPendingCount,
       onProjectChange,
       projectId,
       promptDraft,
@@ -1856,16 +1869,29 @@ export function NewThreadComposer({
       supportsServiceTier,
     ],
   );
-  const submissionEnvironment = selectedProviderMachineUnavailable
+  const pickedEnvironment = selectedProviderMachineUnavailable
     ? null
     : (selectedEnvironment ??
       (selectionScope === "new-thread" ? seed?.environment : undefined) ??
       null);
+  const environmentIsHint = serverPlacedProvider !== null;
+  const hintHidden = environmentIsHint && isProjectless;
+  const submissionEnvironment = !environmentIsHint
+    ? pickedEnvironment
+    : hintHidden
+      ? SERVER_PLACED_THREAD_ENVIRONMENT
+      : (pickedEnvironment ?? SERVER_PLACED_THREAD_ENVIRONMENT);
   const submissionBlocker = resolveNewThreadBlocker({
     environmentProviderInputsBlocker:
-      machineProviderInputs.blockedReason ?? environmentProviderInputsBlocker,
+      serverPlacedProvider !== null
+        ? null
+        : (machineProviderInputs.blockedReason ??
+          environmentProviderInputsBlocker),
     environmentSetupRequiredReason:
-      environmentSetupRequiredReason ?? machineServerAccessReason,
+      serverPlacedProvider !== null
+        ? null
+        : (environmentSetupRequiredReason ?? machineServerAccessReason),
+    signInRequiredMessage: serverPlacedSignInPrompt?.description ?? null,
     isCopyingAttachments,
     isLoadingModels,
     isSubmitting,
@@ -1891,9 +1917,12 @@ export function NewThreadComposer({
     ) => {
       const submittedDraft = promptDraft.getCurrent();
       const input = promptDraftToInput(submittedDraft);
+      const blocker =
+        blockedReason ??
+        submissionReadinessReason ??
+        (getPendingCount() > 0 ? UPLOADING_ATTACHMENTS : null);
       if (
-        blockedReason !== null ||
-        submissionReadinessReason !== null ||
+        blocker !== null ||
         input.length === 0 ||
         isSubmittingRef.current ||
         projectDefaultsUnavailable ||
@@ -1902,8 +1931,7 @@ export function NewThreadComposer({
         !selectedThreadModel
       ) {
         throw new Error(
-          blockedReason ??
-            submissionReadinessReason ??
+          blocker ??
             (input.length === 0
               ? "Type a message first."
               : "This composer is not ready to submit yet."),
@@ -1946,6 +1974,7 @@ export function NewThreadComposer({
     [
       clearReuseEnvironment,
       executionInputSources,
+      getPendingCount,
       onSubmit,
       permissionMode,
       projectDefaultsUnavailable,
@@ -2003,6 +2032,7 @@ export function NewThreadComposer({
     [changeEnvironment],
   );
   const handleSelectReuse = useCallback(() => {
+    setRequestedReuseOptions(true);
     changeEnvironment(REUSE_VALUE_WITHOUT_ENVIRONMENT);
   }, [changeEnvironment]);
 
@@ -2167,6 +2197,7 @@ export function NewThreadComposer({
           promptActions={promptActions}
           modeConfig={{
             environment: {
+              hidden: hintHidden,
               value: effectiveEnvironmentValue,
               sources: projectSources,
               disabled: locks.environment,
@@ -2206,7 +2237,29 @@ export function NewThreadComposer({
             machineProviderInputsSlot: machineProviderInputs.control,
             banner:
               options.banner ??
-              (machineServerAccessReason !== null ? (
+              (serverPlacedSignInPrompt !== null ? (
+                <ProviderRequirementBanner
+                  title={serverPlacedSignInPrompt.title}
+                  description={serverPlacedSignInPrompt.description}
+                  action={
+                    <Button
+                      type="button"
+                      size="sm"
+                      className="h-8 shrink-0 px-3"
+                      onClick={() =>
+                        void navigate(
+                          getSettingsTargetPath({
+                            pluginId: serverPlacedSignInPrompt.pluginId,
+                          }),
+                        )
+                      }
+                    >
+                      Sign in
+                    </Button>
+                  }
+                />
+              ) : serverPlacedProvider !==
+                null ? null : machineServerAccessReason !== null ? (
                 <ProviderRequirementBanner
                   title={MACHINE_SERVER_ACCESS_TITLE}
                   description={machineServerAccessReason}
@@ -2253,6 +2306,12 @@ export function NewThreadComposer({
             value: options.allowNoProject && isProjectless ? null : projectId,
             onChange: handleProjectChange,
             allowNoProject: options.allowNoProject,
+            ...(environmentIsHint
+              ? {
+                  noProjectLabel: SERVER_PLACED_NO_PROJECT_LABEL,
+                  noProjectIcon: SERVER_PLACED_NO_PROJECT_ICON,
+                }
+              : {}),
             createProject: options.createProject,
             isLoading: !sidebarNavigationSettled,
             disabled:
@@ -2366,6 +2425,10 @@ export function NewThreadComposer({
       submitDisabledReason,
       submissionBlockerReason,
       machineServerAccessReason,
+      serverPlacedProvider,
+      environmentIsHint,
+      hintHidden,
+      serverPlacedSignInPrompt,
       setupRequiredProvider,
       environmentSetupRequiredReason,
       navigate,

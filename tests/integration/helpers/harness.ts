@@ -41,6 +41,7 @@ import {
 import { createAiServiceRegistry } from "../../../apps/server/src/services/ai/ai-service-registry.js";
 import { PendingInteractionLifecycle } from "../../../apps/server/src/services/interactions/pending-interactions.js";
 import { createMachineAuthService } from "../../../apps/server/src/services/machine-auth.js";
+import { createThreadTokens } from "../../../apps/server/src/services/threads/thread-tokens.js";
 import {
   createProviderRegistryService,
   type ProviderRegistryService,
@@ -56,6 +57,10 @@ import {
 } from "../../../apps/server/src/services/skills/builtin-skills-copy.js";
 import { SkillTreeRegistry } from "../../../apps/server/src/services/skills/injected-skills.js";
 import { PluginHostArtifactRegistry } from "../../../apps/server/src/services/plugins/plugin-host-artifact-registry.js";
+import {
+  PluginToolCallRegistry,
+  setPluginToolCallRegistry,
+} from "../../../apps/server/src/services/plugins/plugin-tool-calls.js";
 import { createAppUpdateService } from "../../../apps/server/src/services/system/app-update.js";
 import { createScheduledAppUpdateService } from "../../../apps/server/src/services/system/app-update-schedule.js";
 import { createAppUpdateSendHold } from "../../../apps/server/src/services/system/app-update-send-hold.js";
@@ -254,6 +259,10 @@ async function startIntegrationServer(
     logger: testLogger,
   });
   await machineAuth.ensureReady();
+  const threadTokens = await createThreadTokens({
+    dataDir: serverDataDir,
+    db,
+  });
   const lifecycleDedupers = createLifecycleDedupers();
   const bbAppManagedConfig = await createBbAppManagedConfigReloader({
     config,
@@ -275,6 +284,7 @@ async function startIntegrationServer(
     lifecycleDedupers,
     logger: testLogger,
     machineAuth,
+    threadTokens,
     providerRegistry,
     pluginHostArtifacts,
     aiServices,
@@ -315,6 +325,7 @@ async function startIntegrationServer(
         lifecycleDedupers,
         logger: testLogger,
         machineAuth,
+        threadTokens,
         pendingInteractions,
         pluginHostArtifacts,
         providerRegistry,
@@ -365,6 +376,7 @@ async function startIntegrationServer(
     lifecycleDedupers,
     logger: testLogger,
     machineAuth,
+    threadTokens,
     pendingInteractions,
     sharedPorts,
     skillTreeRegistry,
@@ -373,6 +385,7 @@ async function startIntegrationServer(
     walCheckpointer,
     watchInterests,
   };
+  setPluginToolCallRegistry(new PluginToolCallRegistry({ logger: testLogger }));
   const { app, closeWebSockets, injectWebSocket, pluginService } = createApp(
     serverDeps,
     options.staticDir === undefined

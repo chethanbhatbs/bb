@@ -43,6 +43,8 @@ interface ProjectSelectorProps {
   value: string | null;
   onChange: (projectId: string | null) => void;
   allowNoProject?: boolean;
+  noProjectLabel?: string;
+  noProjectIcon?: string;
   allProjectsValue?: string;
   variant?: "ghost" | "outline";
   createProject?: ProjectSelectorCreateProjectConfig;
@@ -59,6 +61,8 @@ export function ProjectSelector({
   value,
   onChange,
   allowNoProject = false,
+  noProjectLabel,
+  noProjectIcon = "FolderMinus",
   allProjectsValue,
   variant = "ghost",
   createProject,
@@ -115,17 +119,23 @@ export function ProjectSelector({
     : (selected?.name ??
       fallback?.name ??
       (allProjectsSelected ? "All projects" : undefined) ??
-      (noProjectSelected ? "No project" : "Work in a project"));
+      (noProjectSelected
+        ? (noProjectLabel ?? "No project")
+        : "Work in a project"));
   const compactTriggerLabel = isLoading
     ? "Loading…"
     : (selected?.name ??
       fallback?.name ??
-      (allProjectsSelected ? "All projects" : "No project"));
+      (allProjectsSelected
+        ? "All projects"
+        : noProjectSelected && noProjectLabel !== undefined
+          ? noProjectLabel
+          : "No project"));
   const triggerIcon =
     isLoading || selected || fallback || allProjectsSelected
       ? "Folder"
       : noProjectSelected
-        ? "FolderMinus"
+        ? noProjectIcon
         : "FolderPlus";
   const createProjectAction = createProject;
   const createProjectLabel = createProjectAction?.isCreating
@@ -201,7 +211,7 @@ export function ProjectSelector({
             commandRef.current?.focus();
           }
         }}
-        className="flex max-h-[min(var(--radix-popover-content-available-height),calc(100dvh-0.5rem))] w-52 flex-col overflow-hidden p-0 max-md:min-h-0 max-md:flex-1"
+        className="flex w-52 flex-col overflow-hidden p-0 max-md:min-h-0 max-md:flex-1"
       >
         <Command
           ref={commandRef}
@@ -328,11 +338,11 @@ export function ProjectSelector({
                       className={PROJECT_PICKER_ITEM_CLASS_NAME}
                     >
                       <Icon
-                        name="FolderMinus"
+                        name={noProjectIcon}
                         className="size-4 text-muted-foreground"
                         aria-hidden
                       />
-                      Don&apos;t work in a project
+                      {noProjectLabel ?? "Don't work in a project"}
                       <Icon
                         name="Check"
                         className={cn(

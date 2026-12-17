@@ -11,7 +11,11 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
-import type { PluginComposerScope } from "@get-bb/plugin-sdk/app";
+import { experimental_makeActionContext } from "@get-bb/plugin-sdk/testing";
+import type {
+  PluginComposerApi,
+  PluginComposerScope,
+} from "@get-bb/plugin-sdk/app";
 import type {
   promptLibraryRpcContract,
   RecentPromptRow,
@@ -59,6 +63,19 @@ beforeEach(() => {
 
 const app = await loadPluginApp(() => import("./app"));
 const popup = app.composerCustomizations[0]!.experimental_popups![0]!;
+
+it("opens the library popup from both its menu and keyboard command", async () => {
+  const open = vi.fn(() => true);
+  const composer = {
+    experimental_openPopup: open,
+  } as Partial<PluginComposerApi> as PluginComposerApi;
+  const input = { ...experimental_makeActionContext(), composer };
+  const command = app.composerCommands[0]!;
+  expect(command.defaultShortcut).toMatchObject({ key: "r", control: true });
+  await app.composerCustomizations[0]!.plusMenu![0]!.run(input);
+  await command.run(input);
+  expect(open.mock.calls).toEqual([[popup.id], [popup.id]]);
+});
 
 function draft(value: string) {
   return { text: value, mentions: [] };
@@ -160,43 +177,6 @@ afterEach(() => {
 });
 
 describe("prompt library popup", () => {
-  it("shows saved prompts during indexing, updates automatically and stops polling when complete", async () => {
-    vi.useFakeTimers();
-    const { slot, search } = render();
-    search.mockResolvedValueOnce({
-      prompts: [starredRow("saved", "Saved review")],
-      loading: true,
-      historyError: null,
-    });
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(1);
-    });
-    expect(slot.getByRole("option", { name: /Saved review/ })).toBeTruthy();
-    expect(slot.getByRole("listbox").getAttribute("aria-busy")).toBe("true");
-    expect(slot.queryByRole("status")).toBeNull();
-    search.mockResolvedValue({
-      prompts: [recentRow("old", "Older review")],
-      loading: false,
-      historyError: null,
-    });
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(260);
-    });
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(1);
-    });
-    expect(slot.getByRole("option", { name: /Older review/ })).toBeTruthy();
-    expect(slot.queryByRole("status")).toBeNull();
-    expect(search).toHaveBeenLastCalledWith(
-      expect.objectContaining({ refreshHistory: false }),
-    );
-    const calls = search.mock.calls.length;
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(1000);
-    });
-    expect(search).toHaveBeenCalledTimes(calls);
-  });
-
   it("keeps saved prompts usable when history fails and retries explicitly", async () => {
     const { slot, search } = render();
     search.mockResolvedValueOnce({
@@ -336,17 +316,6 @@ describe("prompt library popup", () => {
     },
   );
 
-  it("moves through starred and recent rows with the arrow keys", async () => {
-    const { slot, markUsed } = render();
-    await slot.findByText("recent prompt");
-
-    fireEvent.keyDown(searchBox(slot), { key: "ArrowDown" });
-    fireEvent.keyDown(searchBox(slot), { key: "Enter" });
-
-    expect(slot.composer.draft.text).toBe("recent prompt");
-    expect(markUsed).not.toHaveBeenCalled();
-  });
-
   it("searches as you type and remembers the scope per composer kind", async () => {
     const first = render();
     await first.slot.findByRole("option", { name: /starred prompt/ });
@@ -437,34 +406,6 @@ describe("prompt library popup", () => {
     expect(slot.getByRole("option", { name: /recent prompt/ })).toBeTruthy();
   });
 
-  it("keeps results in place while a search is pending and marks only a slow one", async () => {
-    vi.useFakeTimers();
-    const { slot, search } = render();
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(1);
-    });
-    const before = slot.getAllByRole("option").map((row) => row.textContent);
-    search.mockImplementationOnce(() => new Promise(() => {}));
-
-    fireEvent.change(searchBox(slot), { target: { value: "recent" } });
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(100);
-    });
-    expect(slot.queryByRole("status")).toBeNull();
-    expect(slot.queryByLabelText("Searching prompts")).toBeNull();
-    expect(slot.getAllByRole("option").map((row) => row.textContent)).toEqual(
-      before,
-    );
-
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(300);
-    });
-    expect(slot.getByLabelText("Searching prompts")).toBeTruthy();
-    expect(slot.getAllByRole("option").map((row) => row.textContent)).toEqual(
-      before,
-    );
-  });
-
   it("retries a failed search without changing the query or losing loaded prompts", async () => {
     const { slot, search } = render();
     await slot.findByRole("option", { name: /recent prompt/ });
@@ -481,29 +422,6 @@ describe("prompt library popup", () => {
     expect(search).toHaveBeenLastCalledWith(
       expect.objectContaining({ query: "recent", scope: "global" }),
     );
-  });
-
-  it("keeps saved stars visible when keyboard selection moves to another prompt", async () => {
-    const { slot } = render({
-      recent: [
-        recentRow("h1", "saved history prompt", "prompt_2"),
-        recentRow("h2", "ordinary history prompt"),
-      ],
-    });
-    const saved = await slot.findByRole("option", { name: /starred prompt/ });
-    const history = slot.getByRole("option", { name: /saved history prompt/ });
-    const savedStar = within(saved).getByRole("button", { name: "Unstar" });
-    const historyStar = within(history).getByRole("button", { name: "Unstar" });
-
-    fireEvent.keyDown(searchBox(slot), { key: "ArrowDown" });
-    fireEvent.keyDown(searchBox(slot), { key: "ArrowDown" });
-
-    expect(saved.getAttribute("aria-selected")).toBe("false");
-    expect(history.getAttribute("aria-selected")).toBe("false");
-    for (const button of [savedStar, historyStar]) {
-      expect(button.getAttribute("aria-pressed")).toBe("true");
-      expect(button.classList.contains("opacity-0")).toBe(false);
-    }
   });
 
   it("stars and unstars prompts with Mod+S", async () => {

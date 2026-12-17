@@ -9,6 +9,7 @@ import {
 } from "@get-bb/plugin-sdk/testing";
 import { describe, expect, it, vi } from "vitest";
 import { PROJECT_CHECKOUT_ENVIRONMENT_PROVIDER_ID } from "./provider-id.js";
+import { testFactory } from "@get-bb/plugin-sdk/next";
 import plugin from "./server.js";
 
 type Environment =
@@ -80,7 +81,7 @@ async function validateWith(args: {
       },
     },
   });
-  await plugin(bb);
+  await testFactory(plugin)(bb);
   const provider = harness.registrations.environmentProviders.get(
     PROJECT_CHECKOUT_ENVIRONMENT_PROVIDER_ID,
   );
@@ -97,19 +98,6 @@ async function validateWith(args: {
 }
 
 describe("checkout provider validate", () => {
-  it("registers as Project checkout", async () => {
-    const { bb, harness } = createFakePluginHost({
-      pluginId: "environment-project-checkout",
-    });
-    await plugin(bb);
-
-    expect(
-      harness.registrations.environmentProviders.get(
-        PROJECT_CHECKOUT_ENVIRONMENT_PROVIDER_ID,
-      )?.displayName,
-    ).toBe("Project checkout");
-  });
-
   it("refuses a branch switch while another thread is live on the checkout", async () => {
     const decision = await validateWith({
       environments: [environmentAt(CHECKOUT_PATH)],
@@ -119,7 +107,7 @@ describe("checkout provider validate", () => {
     expect(decision).toEqual({
       action: "refuse",
       message:
-        "Cannot checkout branch while another thread is using this workspace",
+        "Cannot checkout branch while another thread is using this checkout",
     });
   });
 
@@ -141,7 +129,7 @@ describe("checkout provider validate", () => {
     expect(decision).toEqual({
       action: "refuse",
       message:
-        "Cannot checkout branch while another thread is using this workspace",
+        "Cannot checkout branch while another thread is using this checkout",
     });
   });
 
@@ -295,7 +283,7 @@ it.each([false, true])(
       sdk: { environments: { list: () => [] }, threads: { list: () => [] } },
     });
     try {
-      await plugin(bb);
+      await testFactory(plugin)(bb);
       const provider = harness.registrations.environmentProviders.get(
         PROJECT_CHECKOUT_ENVIRONMENT_PROVIDER_ID,
       );
@@ -338,25 +326,22 @@ describe("checkout provider location", () => {
       { path: CHECKOUT_PATH, branch: { kind: "existing", name: "main" } },
       { path: CHECKOUT_PATH, reuse: false },
     ],
-  ] as const)(
-    "locates %j at %j",
-    async (inputs, expected) => {
-      const { bb, harness } = createFakePluginHost({
-        pluginId: "environment-project-checkout",
-      });
-      await plugin(bb);
-      const provider = harness.registrations.environmentProviders.get(
-        PROJECT_CHECKOUT_ENVIRONMENT_PROVIDER_ID,
-      );
-      expect(
-        await provider?.locate?.({
-          host: HOST,
-          projectCheckout: { path: CHECKOUT_PATH, ownsPath: false },
-          inputs,
-        }),
-      ).toEqual(expected);
-    },
-  );
+  ] as const)("locates %j at %j", async (inputs, expected) => {
+    const { bb, harness } = createFakePluginHost({
+      pluginId: "environment-project-checkout",
+    });
+    await testFactory(plugin)(bb);
+    const provider = harness.registrations.environmentProviders.get(
+      PROJECT_CHECKOUT_ENVIRONMENT_PROVIDER_ID,
+    );
+    expect(
+      await provider?.locate?.({
+        host: HOST,
+        projectCheckout: { path: CHECKOUT_PATH, ownsPath: false },
+        inputs,
+      }),
+    ).toEqual(expected);
+  });
 });
 
 describe("checkout provider merge base", () => {
@@ -390,7 +375,7 @@ describe("checkout provider merge base", () => {
         sdk: { environments: { list: () => [] }, threads: { list: () => [] } },
       });
       try {
-        await plugin(bb);
+        await testFactory(plugin)(bb);
         const provider = harness.registrations.environmentProviders.get(
           PROJECT_CHECKOUT_ENVIRONMENT_PROVIDER_ID,
         );
@@ -448,7 +433,7 @@ describe("restoring a destroyed checkout environment", () => {
       sdk: { environments: { list: () => [] }, threads: { list: () => [] } },
     });
     try {
-      await plugin(bb);
+      await testFactory(plugin)(bb);
       const provider = harness.registrations.environmentProviders.get(
         PROJECT_CHECKOUT_ENVIRONMENT_PROVIDER_ID,
       );

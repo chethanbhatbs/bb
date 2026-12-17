@@ -451,6 +451,40 @@ describe("RuntimeManager", () => {
     ]);
   });
 
+  it("hands a workspace runtime the local access token only when it was given one", async () => {
+    const dataDir = await makeTempDir("bb-runtime-manager-local-access-");
+    const localAccessToken = () => "bbl_local";
+    const runtimeOptions: RuntimeOptionsRef = { current: null };
+    const shared = new RuntimeManager({
+      dataDir,
+      provisionWorkspace: createProvisionWorkspaceMock("/tmp/env-local"),
+      localAccessToken,
+      createRuntime: (options) => {
+        runtimeOptions.current = options;
+        return createFakeRuntime();
+      },
+    });
+    await shared.ensureEnvironment({
+      environmentId: "env-local",
+      workspacePath: "/tmp/env-local",
+    });
+    expect(runtimeOptions.current?.localAccessToken).toBe(localAccessToken);
+
+    const remote = new RuntimeManager({
+      dataDir,
+      provisionWorkspace: createProvisionWorkspaceMock("/tmp/env-remote"),
+      createRuntime: (options) => {
+        runtimeOptions.current = options;
+        return createFakeRuntime();
+      },
+    });
+    await remote.ensureEnvironment({
+      environmentId: "env-remote",
+      workspacePath: "/tmp/env-remote",
+    });
+    expect(runtimeOptions.current).not.toHaveProperty("localAccessToken");
+  });
+
   it("loads a thread command's skill catalog while that command retains an idle runtime", async () => {
     const dataDir = await makeTempDir("bb-runtime-manager-command-skills-");
     const source = await writeInjectedSkillSource({
@@ -1060,7 +1094,7 @@ describe("RuntimeManager", () => {
     };
 
     await expect(
-      manager.resolveThreadWorkspaceWriteRoots({
+      manager.resolveThreadWorkspaceRoots({
         additionalWorkspaceFolders: [
           extraWorktreePath,
           plainFolderPath,
@@ -1069,26 +1103,36 @@ describe("RuntimeManager", () => {
         entry,
         threadId: "thr_one",
       }),
-    ).resolves.toEqual([
-      ...(await gitRoots(worktreePath)),
-      extraWorktreePath,
-      plainFolderPath,
-      ...(await gitRoots(extraWorktreePath)),
-      path.join(threadStorageRootPath, "thr_one"),
-    ]);
+    ).resolves.toEqual({
+      additionalWorkspaceWriteRoots: [
+        ...(await gitRoots(worktreePath)),
+        extraWorktreePath,
+        plainFolderPath,
+        path.join(threadStorageRootPath, "thr_one"),
+        ...(await gitRoots(extraWorktreePath)),
+      ],
+      additionalDirectories: [
+        extraWorktreePath,
+        plainFolderPath,
+        path.join(threadStorageRootPath, "thr_one"),
+      ],
+    });
     await expect(
-      manager.resolveThreadWorkspaceWriteRoots({
+      manager.resolveThreadWorkspaceRoots({
         additionalWorkspaceFolders: [],
         entry,
         threadId: "thr_two",
       }),
-    ).resolves.toEqual([
-      ...(await gitRoots(worktreePath)),
-      path.join(threadStorageRootPath, "thr_two"),
-    ]);
+    ).resolves.toEqual({
+      additionalWorkspaceWriteRoots: [
+        ...(await gitRoots(worktreePath)),
+        path.join(threadStorageRootPath, "thr_two"),
+      ],
+      additionalDirectories: [path.join(threadStorageRootPath, "thr_two")],
+    });
     const threadOneStoragePath = path.join(threadStorageRootPath, "thr_one");
     await fs.rm(threadOneStoragePath, { recursive: true });
-    await manager.resolveThreadWorkspaceWriteRoots({
+    await manager.resolveThreadWorkspaceRoots({
       additionalWorkspaceFolders: [],
       entry,
       threadId: "thr_one",
@@ -1120,29 +1164,6 @@ describe("RuntimeManager", () => {
           BB_PROVIDER_BRIDGE_RECORD_DIR: "/tmp/provider-recordings/raw",
         },
         shellEnv: { PATH: "/tmp/bb-bin:/usr/bin" },
-      }),
-    );
-  });
-
-  it("passes the resolved shell PATH to unmanaged workspace Git", async () => {
-    const provisionWorkspace = createProvisionWorkspaceMock("/tmp/env-1");
-    const manager = new RuntimeManager({
-      provisionWorkspace,
-      shellEnv: {
-        PATH: "/resolved/user/bin:/usr/bin:/bin",
-      },
-    });
-
-    await manager.ensureEnvironment({
-      environmentId: "env-1",
-      provision: {
-        path: "/tmp/env-1",
-      },
-    });
-
-    expect(provisionWorkspace).toHaveBeenCalledWith(
-      expect.objectContaining({
-        shellPath: "/resolved/user/bin:/usr/bin:/bin",
       }),
     );
   });

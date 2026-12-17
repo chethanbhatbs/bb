@@ -30,6 +30,7 @@ import { createMigratedConnection } from "@bb/db/testing";
 import { createApp } from "../../src/server.js";
 import { PendingInteractionLifecycle } from "../../src/services/interactions/pending-interactions.js";
 import { createMachineAuthService } from "../../src/services/machine-auth.js";
+import { createThreadTokens } from "../../src/services/threads/thread-tokens.js";
 import { createProviderRegistryService } from "../../src/services/providers/provider-registry.js";
 import { registerFirstPartyProviders } from "./provider-registry.js";
 import { validatePluginProviderDeclaration } from "@get-bb/plugin-sdk/internal/host-policy";
@@ -61,6 +62,7 @@ import {
   NotificationHub as NotificationHubImpl,
 } from "../../src/ws/hub.js";
 import { WatchInterestCoordinator } from "../../src/ws/watch-interests.js";
+import { notifyThreadsOfWorkEnvironmentChanges } from "../../src/services/threads/thread-work-environment-changes.js";
 import { HostSharedPortCoordinator } from "../../src/ws/host-shared-ports.js";
 import {
   PluginToolCallRegistry,
@@ -81,11 +83,14 @@ export interface TestAppHarness {
   pluginCatalogService: ReturnType<typeof createApp>["pluginCatalogService"];
   serverMove: ReturnType<typeof createApp>["serverMove"];
   cleanup(): Promise<void>;
+  shutdown(): Promise<void>;
 }
 
 export interface RunningTestServer extends TestAppHarness {
   baseUrl: string;
   localAuthorization: string;
+  /** Stop listening and shut the app down, keeping its data directory and database for a restart. */
+  stop(): Promise<void>;
   close(): Promise<void>;
 }
 
@@ -112,19 +117,30 @@ export type TestAppHarnessConfigOverrides = Partial<ServerRuntimeConfig> & {
   skillIndexClock?: () => number;
   liveCommandsClock?: () => number;
   seedFirstPartyProviders?: boolean;
+  restartOn?: { dataDir: string; db: DbConnection };
+  deferProviderRegistrations?: boolean;
+  logSink?: (line: string) => void;
   extraProviders?: readonly {
     declaration: PluginProviderDeclaration;
     pluginId: string;
   }[];
 };
 
-function createTestLogger() {
-  return {
-    debug(): void {},
-    error(): void {},
-    info(): void {},
-    warn(): void {},
+function createTestLogger(sink?: (line: string) => void) {
+  const write = (...said: unknown[]): void => {
+    sink?.(
+      said
+        .map((part) =>
+          part instanceof Error
+            ? `${part.message} ${part.stack ?? ""}`
+            : typeof part === "string"
+              ? part
+              : JSON.stringify(part),
+        )
+        .join(" "),
+    );
   };
+  return { debug: write, error: write, info: write, warn: write };
 }
 
 export const testLogger = createTestLogger();
@@ -177,19 +193,25 @@ export async function createTestAppHarness(
     skillIndexClock,
     liveCommandsClock,
     seedFirstPartyProviders = true,
+    restartOn,
+    deferProviderRegistrations = false,
+    logSink,
     ...configOverrides
   } = overrides;
-  const logger = createTestLogger();
-  const dataDir = await mkdtemp(join(tmpdir(), "bb-server-test-"));
-  const db = createTestDb();
+  const logger = createTestLogger(logSink);
+  const dataDir =
+    restartOn?.dataDir ?? (await mkdtemp(join(tmpdir(), "bb-server-test-")));
+  const db = restartOn?.db ?? createTestDb();
   setAppSettings(db, {
     ...getAppSettings(db),
     machineGitCredentialsEnabled: false,
   });
   const hub = new NotificationHubImpl();
   const watchInterests = new WatchInterestCoordinator({ db, hub });
+  notifyThreadsOfWorkEnvironmentChanges({ db, hub });
   const sharedPorts = new HostSharedPortCoordinator({ db, hub });
   const providerRegistry = createProviderRegistryService({
+    deferRegistrationsSettled: deferProviderRegistrations,
     readUserProviderPreferences: () => {
       const settings = getAppSettings(db);
       return {
@@ -229,6 +251,7 @@ export async function createTestAppHarness(
     logger,
   });
   await machineAuth.ensureReady();
+  const threadTokens = await createThreadTokens({ dataDir, db });
   const testMachineAuth = {
     ...machineAuth,
     async verifyDaemonHostKey(token: string) {
@@ -284,6 +307,7 @@ export async function createTestAppHarness(
     lifecycleDedupers,
     logger,
     machineAuth: testMachineAuth,
+    threadTokens,
     providerRegistry,
     pluginHostArtifacts,
     aiServices,
@@ -327,6 +351,7 @@ export async function createTestAppHarness(
           lifecycleDedupers,
           logger,
           machineAuth: testMachineAuth,
+          threadTokens,
           pendingInteractions,
           pluginHostArtifacts,
           providerRegistry,
@@ -375,6 +400,7 @@ export async function createTestAppHarness(
     lifecycleDedupers,
     logger,
     machineAuth: testMachineAuth,
+    threadTokens,
     pendingInteractions,
     providerRegistry,
     pluginHostArtifacts,
@@ -393,6 +419,12 @@ export async function createTestAppHarness(
   const { app, pluginCatalogService, pluginService, serverMove } =
     createApp(deps);
   installDefaultEnvironmentProviders();
+  const shutdown = async (): Promise<void> => {
+    clearAllThreadProvisionSchedules();
+    setPluginEnvironmentProviderBridge(undefined);
+    await pluginService.stop();
+    await walCheckpointer.stop();
+  };
 
   return {
     app,
@@ -403,11 +435,9 @@ export async function createTestAppHarness(
     pluginService,
     pluginCatalogService,
     serverMove,
+    shutdown,
     async cleanup(): Promise<void> {
-      clearAllThreadProvisionSchedules();
-      setPluginEnvironmentProviderBridge(undefined);
-      await pluginService.stop();
-      await walCheckpointer.stop();
+      await shutdown();
       await rm(dataDir, {
         recursive: true,
         force: true,
@@ -448,16 +478,17 @@ export async function withTestHarness<T>(
 registerTestHarnessWarmup(() => withTestHarness(async () => undefined));
 
 export async function startTestServer(
-  overrides: TestAppHarnessConfigOverrides = {},
+  overrides: TestAppHarnessConfigOverrides & { listenPort?: number } = {},
 ): Promise<RunningTestServer> {
-  const harness = await createTestAppHarness(overrides);
+  const { listenPort = 0, ...harnessOverrides } = overrides;
+  const harness = await createTestAppHarness(harnessOverrides);
   let addressInfo: AddressInfo | null = null;
   const { app, closeWebSockets, injectWebSocket, pluginService, serverMove } =
     createApp(harness.deps);
   const server = serve(
     {
       hostname: TEST_SERVER_HOST,
-      port: 0,
+      port: listenPort,
       fetch: app.fetch,
     },
     (info) => {
@@ -471,6 +502,23 @@ export async function startTestServer(
   }
   const resolvedAddress: AddressInfo = addressInfo;
   harness.config.serverPort = resolvedAddress.port;
+  async function stopListening(dropConnections: boolean): Promise<void> {
+    const closeServer = new Promise<void>((resolve, reject) => {
+      server.close((error) => {
+        if (error) {
+          reject(error);
+          return;
+        }
+        resolve();
+      });
+    });
+    if (dropConnections && "closeAllConnections" in server) {
+      server.closeAllConnections();
+    }
+    await closeWebSockets();
+    await closeServer;
+    await pluginService.stop();
+  }
 
   return {
     ...harness,
@@ -479,19 +527,12 @@ export async function startTestServer(
     serverMove,
     baseUrl: `http://${TEST_SERVER_HOST}:${resolvedAddress.port}`,
     localAuthorization: await localAuthorization(harness.config.dataDir),
+    async stop(): Promise<void> {
+      await stopListening(true);
+      await harness.shutdown();
+    },
     async close(): Promise<void> {
-      const closeServer = new Promise<void>((resolve, reject) => {
-        server.close((error) => {
-          if (error) {
-            reject(error);
-            return;
-          }
-          resolve();
-        });
-      });
-      await closeWebSockets();
-      await closeServer;
-      await pluginService.stop();
+      await stopListening(false);
       await harness.cleanup();
     },
   };

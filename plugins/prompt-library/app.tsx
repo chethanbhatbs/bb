@@ -6,12 +6,17 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
 } from "react";
+import { definePlugin } from "@get-bb/plugin-sdk/next";
+import {
+  composerCustomization,
+  composerCommand,
+} from "@get-bb/plugin-sdk/next/app";
+import { ActivityMotion } from "@/components/ui/activity-motion";
 import { experimental_Icon as Icon } from "@get-bb/plugin-sdk/app";
 import { HOVER_REVEAL_NO_HOVER_VISIBLE_CLASS } from "@/components/ui/hover-reveal";
 import { observeSharedResize } from "@/lib/shared-resize-observer";
 import { cn } from "@/lib/utils";
 import {
-  definePluginApp,
   experimental_matchesShortcutKey as matchesShortcutKey,
   experimental_usePluginId,
   Markdown,
@@ -89,6 +94,7 @@ function scopeTargets(
     case "queued-message":
       return { projectId: contextProjectId, threadId: scope.threadId };
     case "new-thread":
+    case "threads":
       return { projectId: scope.projectId, threadId: null };
   }
 }
@@ -714,13 +720,13 @@ function PromptLibraryPopup() {
   return (
     <div ref={rootRef} className="flex flex-col">
       <div className="flex items-center gap-2 border-b border-border px-3 py-1.5">
-        <Icon
-          name={isSlowSearch ? "Spinner" : "Search"}
+        <ActivityMotion
+          motion="spin"
+          active={isSlowSearch}
+          icon={isSlowSearch ? "Spinner" : "Search"}
+          className="shrink-0 text-muted-foreground"
+          iconClassName="size-3.5"
           aria-label={isSlowSearch ? "Searching prompts" : undefined}
-          className={cn(
-            "size-3.5 shrink-0 text-muted-foreground",
-            isSlowSearch && "animate-spin",
-          )}
         />
         <input
           autoFocus
@@ -815,29 +821,33 @@ function PromptLibraryPopup() {
   );
 }
 
-export default definePluginApp((app) => {
-  app.composer.customize({
-    id: POPUP_ID,
-    experimental_popups: [
-      { id: POPUP_ID, label: "Prompts…", component: PromptLibraryPopup },
-    ],
-    plusMenu: [
-      {
-        id: "open",
-        label: "Prompts…",
-        icon: "Clock",
-        run: ({ composer }) => {
-          composer.experimental_openPopup(POPUP_ID);
+export default definePlugin({
+  runtime: "app",
+  inject: ["slots"],
+  apply({ slots }) {
+    slots.register(composerCustomization, {
+      id: POPUP_ID,
+      popups: [
+        { id: POPUP_ID, label: "Prompts…", component: PromptLibraryPopup },
+      ],
+      plusMenu: [
+        {
+          id: "open",
+          label: "Prompts…",
+          icon: "Clock",
+          run: ({ composer }) => {
+            composer.openPopup(POPUP_ID);
+          },
         },
+      ],
+    });
+    slots.register(composerCommand, {
+      id: "search-prompts",
+      title: "Search prompts",
+      defaultShortcut: { key: "r", control: true },
+      run: ({ composer }) => {
+        composer.openPopup(POPUP_ID);
       },
-    ],
-  });
-  app.composer.experimental_registerCommand({
-    id: "search-prompts",
-    title: "Search prompts",
-    defaultShortcut: { key: "r", control: true },
-    run: ({ composer }) => {
-      composer.experimental_openPopup(POPUP_ID);
-    },
-  });
+    });
+  },
 });

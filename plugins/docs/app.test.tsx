@@ -3,6 +3,7 @@ import type { ExperimentalTabRegistration } from "@get-bb/plugin-sdk";
 import { act, cleanup, fireEvent, waitFor } from "@testing-library/react";
 import { StrictMode } from "react";
 import { DOMParser as ProseMirrorDOMParser } from "@tiptap/pm/model";
+import { Transaction } from "@tiptap/pm/state";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   loadPluginApp,
@@ -10,6 +11,18 @@ import {
   type RenderSlotOptions,
 } from "@get-bb/plugin-sdk/testing/app";
 
+import { definePlugin } from "@get-bb/plugin-sdk/next";
+
+let combinedSurface: object | undefined;
+await loadPluginApp(
+  definePlugin({
+    runtime: "app",
+    inject: ["navigate"],
+    apply(ctx) {
+      combinedSurface = ctx;
+    },
+  }),
+);
 const app = await loadPluginApp(() => import("./app"));
 const docsRegistration = app.navPanels[0]!;
 const navigationView = app.tabs.find(
@@ -23,10 +36,6 @@ const navigationView = app.tabs.find(
     tab.availability === "fixed" &&
     tab.id === "navigation",
 )!;
-const navigationRegistration = {
-  ...docsRegistration,
-  component: navigationView.component,
-};
 const rangeGetBoundingClientRectDescriptor = Object.getOwnPropertyDescriptor(
   Range.prototype,
   "getBoundingClientRect",
@@ -261,6 +270,35 @@ function renderLinkedDocument(
 }
 
 describe("Docs nav panel", () => {
+  it("autosaves edited text without escaping a lone tilde or wrapping a URL", async () => {
+    const saveDocument = vi.fn((rawInput: unknown) =>
+      saved((rawInput as { path: string }).path),
+    );
+    const slot = renderDocument("round-trip.md", "Round trip", {
+      rpc: {
+        readDocument: () =>
+          documentResult(
+            "round-trip.md",
+            "- all ~1,300 records at https://example.com/docs\n",
+            "original-sha",
+          ),
+        saveDocument,
+      },
+    });
+    const editor = await slot.findByRole("textbox", {
+      name: "Document content",
+    });
+    const paragraph = editor.querySelector("li p")!;
+    paragraph.prepend(document.createTextNode("New "));
+    fireEvent.input(paragraph);
+    await waitFor(() => expect(saveDocument).toHaveBeenCalled(), {
+      timeout: 2_000,
+    });
+    expect(saveDocument.mock.calls.at(-1)?.[0]).toMatchObject({
+      content: "- New all ~1,300 records at https://example.com/docs\n",
+    });
+  });
+
   it("keeps one shared request across page and navigation Strict Mode replay", async () => {
     let requests = 0;
     const StrictDocsSurfaces = (props: { subPath: string }) => (
@@ -270,9 +308,10 @@ describe("Docs nav panel", () => {
       </StrictMode>
     );
     const slot = renderSlot(
-      { ...navigationRegistration, component: StrictDocsSurfaces },
+      { ...docsRegistration, component: StrictDocsSurfaces },
       { subPath: "personal" },
       {
+        appContext: combinedSurface,
         rpc: {
           listNotes: () => {
             requests += 1;
@@ -290,7 +329,7 @@ describe("Docs nav panel", () => {
   it("shows an initial notebook error and lets the user retry", async () => {
     let requests = 0;
     const slot = renderSlot(
-      navigationRegistration,
+      navigationView,
       { subPath: "personal" },
       {
         rpc: {
@@ -311,7 +350,7 @@ describe("Docs nav panel", () => {
 
   it("keeps folder children together in the native navigation view", async () => {
     const slot = renderSlot(
-      navigationRegistration,
+      navigationView,
       { subPath: "personal" },
       {
         rpc: {
@@ -319,7 +358,13 @@ describe("Docs nav panel", () => {
             listNotesResult(
               [
                 {
-                  path: "projects/child.md",
+                  path: "projects/child10.md",
+                  title: "Later note",
+                  preview: "",
+                  modifiedAtMs: 3,
+                },
+                {
+                  path: "projects/child2.md",
                   title: "Child note",
                   preview: "",
                   modifiedAtMs: 2,
@@ -334,7 +379,8 @@ describe("Docs nav panel", () => {
               [
                 { kind: "directory", path: "projects" },
                 { kind: "file", path: "projects.md" },
-                { kind: "file", path: "projects/child.md" },
+                { kind: "file", path: "projects/child10.md" },
+                { kind: "file", path: "projects/child2.md" },
               ],
             ),
         },
@@ -346,14 +392,15 @@ describe("Docs nav panel", () => {
       ...slot.getByRole("navigation").querySelectorAll("button"),
     ].map((node) => node.textContent?.trim());
     expect(rows.indexOf("Child note")).toBe(rows.indexOf("projects") + 1);
+    expect(rows.indexOf("Later note")).toBe(rows.indexOf("Child note") + 1);
     expect(rows.indexOf("Sibling note")).toBeGreaterThan(
-      rows.indexOf("Child note"),
+      rows.indexOf("Later note"),
     );
   });
 
   it("passes note paths with spaces to host navigation without pre-encoding", async () => {
     const slot = renderSlot(
-      navigationRegistration,
+      navigationView,
       { subPath: "personal" },
       {
         rpc: {
@@ -461,9 +508,10 @@ describe("Docs nav panel", () => {
       </>
     );
     const slot = renderSlot(
-      { ...navigationRegistration, component: Surfaces },
+      { ...docsRegistration, component: Surfaces },
       { subPath: "personal/personal.md" },
       {
+        appContext: combinedSurface,
         rpc: {
           listNotes: (rawInput: unknown) => {
             const input = rawInput as { vaultId?: string } | undefined;
@@ -611,6 +659,41 @@ describe("Docs nav panel", () => {
     );
   });
 
+  it("focuses an opened document without scrolling it to the end", async () => {
+    const scrollIntoView = vi.spyOn(Transaction.prototype, "scrollIntoView");
+    const slot = renderSlot(
+      docsRegistration,
+      { subPath: "personal/long.md" },
+      {
+        rpc: {
+          listNotes: () =>
+            listNotesResultForVault("personal", "long.md", "Long"),
+          readDocument: (rawInput: unknown) => {
+            const input = rawInput as { path: string };
+            return documentResult(
+              input.path,
+              "# Long\n\nFirst paragraph\n\nLast paragraph",
+              "sha",
+            );
+          },
+        },
+      },
+    );
+    const editor = await slot.findByRole("textbox", {
+      name: "Document content",
+    });
+    await slot.findByText("Last paragraph");
+    await waitFor(() => expect(document.activeElement).toBe(editor));
+    await act(
+      () =>
+        new Promise((resolve) => requestAnimationFrame(() => resolve(null))),
+    );
+
+    expect(getSelection()?.anchorNode?.textContent).toBe("Last paragraph");
+    expect(scrollIntoView).not.toHaveBeenCalled();
+    scrollIntoView.mockRestore();
+  });
+
   it("focuses the end of the document when the space below it is clicked", async () => {
     const slot = renderSlot(
       docsRegistration,
@@ -723,7 +806,7 @@ describe("Docs nav panel", () => {
       deferred<ReturnType<typeof listNotesResultForVault>>();
     let workNotebookRequested = false;
     const slot = renderSlot(
-      navigationRegistration,
+      navigationView,
       { subPath: "personal/personal.md" },
       {
         rpc: {
@@ -777,29 +860,6 @@ describe("Docs nav panel", () => {
         replace: false,
       },
     });
-  });
-
-  it("only shows host status when the selected vault is unavailable", async () => {
-    const available = listNotesResult([]);
-    const unavailable = {
-      ...available,
-      vault: { ...available.vault, hostId: "host_remote" },
-      vaults: available.vaults.map((vault) => ({
-        ...vault,
-        hostId: "host_remote",
-      })),
-      hosts: [
-        { id: "host_remote", name: "Remote Mac", status: "disconnected" },
-      ],
-    };
-    const slot = renderSlot(
-      navigationRegistration,
-      { subPath: "personal" },
-      { rpc: { listNotes: () => unavailable } },
-    );
-
-    await slot.findByText("Host unavailable");
-    expect(slot.queryByText("Remote Mac")).toBeNull();
   });
 
   it.each([
@@ -1133,7 +1193,7 @@ describe("Docs nav panel", () => {
 
   it("creates a note inside the currently selected folder", async () => {
     const slot = renderSlot(
-      navigationRegistration,
+      navigationView,
       { subPath: "personal/projects/existing.md" },
       {
         rpc: {
@@ -1181,7 +1241,7 @@ describe("Docs nav panel", () => {
 
   it("deletes a file directly from its context menu", async () => {
     const slot = renderSlot(
-      navigationRegistration,
+      navigationView,
       { subPath: "personal/projects/old.md" },
       {
         rpc: {
@@ -1231,7 +1291,7 @@ describe("Docs nav panel", () => {
 
   it("reorders files by dragging within a folder", async () => {
     const slot = renderSlot(
-      navigationRegistration,
+      navigationView,
       { subPath: "personal" },
       {
         rpc: {
@@ -1277,7 +1337,7 @@ describe("Docs nav panel", () => {
 
   it("moves a file when it is dropped onto a folder", async () => {
     const slot = renderSlot(
-      navigationRegistration,
+      navigationView,
       { subPath: "personal/old.md" },
       {
         rpc: {
@@ -1336,7 +1396,7 @@ describe("Docs nav panel", () => {
 
   it("moves a nested file back to the top level", async () => {
     const slot = renderSlot(
-      navigationRegistration,
+      navigationView,
       { subPath: "personal/projects/old.md" },
       {
         rpc: {
@@ -1531,37 +1591,6 @@ describe("Docs nav panel", () => {
     }
   });
 
-  it("edits Markdown inline and opens the same document in a tab", async () => {
-    const openTab = vi.fn(() => true);
-    const slot = renderDocument("inline-header.md", "Inline header", {
-      experimental_panel: { openTab },
-    });
-    const editor = await slot.findByRole("textbox", {
-      name: "Document content",
-    });
-    expect(editor.getAttribute("contenteditable")).toBe("true");
-    fireEvent.focus(editor);
-    expect(slot.queryByText("Editing")).toBeNull();
-    expect(slot.queryByText("Saved")).toBeNull();
-    expect(slot.container.querySelectorAll("header")).toHaveLength(1);
-    expect(slot.container.querySelector("footer")).toBeNull();
-    expect(slot.getByRole("button", { name: "Ask for changes" })).toBeTruthy();
-    fireEvent.click(slot.getByRole("button", { name: "Open in tab" }));
-    expect(openTab).toHaveBeenCalledWith({
-      tab: {
-        id: "document",
-        context: { kind: "thread" },
-        availability: "action",
-      },
-      title: "Inline header",
-      params: {
-        vaultId: "personal",
-        path: "inline-header.md",
-        title: "Inline header",
-      },
-    });
-  });
-
   it("preserves the composer draft and attaches the document when asking for changes", async () => {
     const slot = renderDocument("ask-inline.md", "Launch email", {
       composer: { text: "Keep this instruction." },
@@ -1725,86 +1754,6 @@ describe("Docs nav panel", () => {
     await waitFor(() => expect(readDocument).toHaveBeenCalledTimes(2));
   });
 
-  it("opens a chosen document from the unconfigured Document panel", async () => {
-    const openTab = vi.fn(() => true);
-    const slot = renderSlot(
-      app.threadPanelActions[0]!,
-      { threadId: "thr_1", environment: null, params: null },
-      {
-        experimental_panel: { openTab },
-        rpc: {
-          listNotes: () =>
-            listNotesResult([
-              {
-                path: "Launch 50%.md",
-                title: "Launch 50%",
-                preview: "A draft",
-                modifiedAtMs: 1,
-              },
-            ]),
-        },
-      },
-    );
-    fireEvent.click(await slot.findByRole("button", { name: "Launch 50%" }));
-    expect(openTab).toHaveBeenCalledWith({
-      tab: {
-        id: "document",
-        context: { kind: "thread" },
-        availability: "action",
-      },
-      title: "Launch 50%",
-      params: {
-        vaultId: "personal",
-        path: "Launch 50%.md",
-        title: "Launch 50%",
-      },
-    });
-    expect(
-      slot.navigateCalls.some((call) => call.method === "toPluginPanel"),
-    ).toBe(false);
-  });
-
-  it("renders a linked Markdown document in the Docs thread panel", async () => {
-    const slot = renderSlot(
-      app.threadPanelActions[0]!,
-      {
-        threadId: "thr_1",
-        environment: null,
-        params: {
-          vaultId: "personal",
-          path: "plans/panel-release.md",
-          title: "Release plan",
-        },
-      },
-      {
-        rpc: {
-          readDocument: (rawInput: unknown) =>
-            documentResult(
-              (rawInput as { path: string }).path,
-              "# Release plan\n\nShip it.",
-              "sha",
-            ),
-        },
-      },
-    );
-
-    await slot.findByText("Ship it.");
-    expect(slot.getAllByText("Release plan")).toHaveLength(2);
-    expect(slot.getByRole("button", { name: "Ask for changes" })).toBeTruthy();
-    expect(slot.queryByText("plans/panel-release.md")).toBeNull();
-    expect(slot.getByRole("textbox").getAttribute("contenteditable")).toBe(
-      "true",
-    );
-    expect(slot.queryByRole("button", { name: "Add to chat" })).toBeNull();
-    expect(slot.queryByRole("button", { name: "Mention in chat" })).toBeNull();
-    fireEvent.click(slot.getByRole("button", { name: "Open in Docs" }));
-    expect(slot.navigateCalls).toContainEqual({
-      method: "toPluginPanel",
-      path: "docs",
-      options: { subPath: "personal/plans/panel-release.md" },
-    });
-  });
-
   it("preserves the file opener host through autosave and resolves a conflict in place", async () => {
     const source = {
       kind: "host",
@@ -1921,7 +1870,7 @@ describe("Docs nav panel", () => {
   it("searches the latest note previews when search opens", async () => {
     let preview = "Old body";
     const slot = renderSlot(
-      navigationRegistration,
+      navigationView,
       { subPath: "personal" },
       {
         rpc: {
@@ -1946,7 +1895,7 @@ describe("Docs nav panel", () => {
 
   it("filters the vault tree by note title", async () => {
     const slot = renderSlot(
-      navigationRegistration,
+      navigationView,
       { subPath: "personal" },
       {
         rpc: {

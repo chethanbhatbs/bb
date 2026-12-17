@@ -170,6 +170,8 @@ import {
   type ProjectBranchesResponse,
   type ProjectCommandsQuery,
   type ProjectDefaultExecutionOptionsQuery,
+  type ProjectNewThreadExecutionQuery,
+  type NewThreadExecution,
   type ProjectFilesQuery,
   type ProjectListQuery,
   type ProjectPathsQuery,
@@ -202,7 +204,10 @@ import {
   type SetQueuedMessageGroupBoundaryRequest,
   type SendQueuedMessageRequest,
   type SendQueuedMessageResponse,
+  type SidebarBootstrapQuery,
   type SidebarBootstrapResponse,
+  type SidebarThreadPageQuery,
+  type SidebarThreadPageResponse,
   type SystemAttentionResponse,
   type SystemConfigReloadResponse,
   type SystemConfigResponse,
@@ -353,6 +358,7 @@ import {
   projectBranchesQuerySchema,
   projectCommandsQuerySchema,
   projectDefaultExecutionOptionsQuerySchema,
+  projectNewThreadExecutionQuerySchema,
   projectFilesQuerySchema,
   projectListQuerySchema,
   projectPathsQuerySchema,
@@ -391,6 +397,8 @@ import {
   threadGetQuerySchema,
   threadCountQuerySchema,
   threadListQuerySchema,
+  sidebarBootstrapQuerySchema,
+  sidebarThreadPageQuerySchema,
   threadOpenRequestSchema,
   threadPaneActionRequestSchema,
   threadSearchQuerySchema,
@@ -421,6 +429,11 @@ import {
   type UpdateThreadTabsRequest,
   updateThreadTabsRequestSchema,
 } from "./api/thread-tabs.js";
+import {
+  attachThreadEnvironmentRequestSchema,
+  type AttachThreadEnvironmentRequest,
+  type ThreadEnvironmentLinksResponse,
+} from "./api/thread-environments.js";
 import {
   serverMoveCheckRequestSchema,
   serverMoveStartRequestSchema,
@@ -474,6 +487,9 @@ type PathThreadInteractionId = {
 };
 type PathThreadBackgroundTaskId = {
   param: { id: string; itemId: string };
+};
+type PathThreadEnvironmentId = {
+  param: { id: string; environmentId: string };
 };
 
 export const publicApiRoutes = {
@@ -614,7 +630,9 @@ export const publicApiRoutes = {
     sidebarBootstrap: defineRoute({
       path: "/sidebar-bootstrap",
       method: "get",
-      request: noRequest(),
+      request: optionalQueryRequest<EmptyInput, SidebarBootstrapQuery>(
+        sidebarBootstrapQuerySchema,
+      ),
       response: jsonResponse<SidebarBootstrapResponse>(),
     }),
     get: defineRoute({
@@ -652,6 +670,15 @@ export const publicApiRoutes = {
         projectDefaultExecutionOptionsQuerySchema,
       ),
       response: jsonResponse<ProjectExecutionDefaults | null>(),
+    }),
+    newThreadExecution: defineRoute({
+      path: "/projects/:id/new-thread-execution",
+      method: "get",
+      request: optionalQueryRequest<
+        PathProjectId,
+        ProjectNewThreadExecutionQuery
+      >(projectNewThreadExecutionQuerySchema),
+      response: jsonResponse<NewThreadExecution>(),
     }),
     promptHistory: defineRoute({
       path: "/projects/:id/prompt-history",
@@ -1477,6 +1504,14 @@ export const publicApiRoutes = {
   },
 
   threads: {
+    sidebarPage: defineRoute({
+      path: "/threads/sidebar-page",
+      method: "get",
+      request: optionalQueryRequest<EmptyInput, SidebarThreadPageQuery>(
+        sidebarThreadPageQuerySchema,
+      ),
+      response: jsonResponse<SidebarThreadPageResponse>(),
+    }),
     list: defineRoute({
       path: "/threads",
       method: "get",
@@ -1819,6 +1854,26 @@ export const publicApiRoutes = {
         threadPaneActionRequestSchema,
       ),
       response: jsonResponse<ThreadPaneActionResponse>(),
+    }),
+    environments: defineRoute({
+      path: "/threads/:id/environments",
+      method: "get",
+      request: noRequest<PathId>(),
+      response: jsonResponse<ThreadEnvironmentLinksResponse>(),
+    }),
+    attachEnvironment: defineRoute({
+      path: "/threads/:id/environments",
+      method: "post",
+      request: jsonRequest<PathId, AttachThreadEnvironmentRequest>(
+        attachThreadEnvironmentRequestSchema,
+      ),
+      response: jsonResponse<ThreadEnvironmentLinksResponse>(),
+    }),
+    detachEnvironment: defineRoute({
+      path: "/threads/:id/environments/:environmentId",
+      method: "delete",
+      request: noRequest<PathThreadEnvironmentId>(),
+      response: jsonResponse<ThreadEnvironmentLinksResponse>(),
     }),
     tabs: defineRoute({
       path: "/threads/:id/tabs",

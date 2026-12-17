@@ -7,12 +7,37 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { EnvironmentPullRequest, PullRequest } from "./contract.js";
 import { pullRequestsReadContract } from "./read-contract.js";
 
-const app = await loadPluginApp(() => import("./app.js"));
+const requests: unknown[] = [];
+const app = await loadPluginApp(() => import("./app.js"), {
+  pluginId: "pr-copy",
+  remote: {
+    signal: new AbortController().signal,
+    async call(id, method, input) {
+      requests.push({ id, method, input });
+      if (method === "refresh") return { ok: true };
+      throw new Error("Unexpected PR command: " + method);
+    },
+  },
+});
 afterEach(cleanup);
+
+it("contributes one link to the Git Diff toolbar", () => {
+  expect(app).toMatchObject({
+    appSlots: [
+      {
+        kind: "contribution",
+        target: "bb--git:diff-actions",
+        id: "pull-request",
+        component: expect.any(Function),
+      },
+    ],
+  });
+});
 
 function thread(
   environmentId: string | null,
   id = "thr_row",
+  workEnvironmentIds: readonly string[] = [],
 ): PluginSidebarThread {
   return {
     id,
@@ -66,6 +91,7 @@ function thread(
     lastReadAt: 1,
     latestAttentionAt: 1,
     experimental_statusChangedAt: 0,
+    experimental_workEnvironmentIds: workEnvironmentIds,
   };
 }
 
@@ -105,6 +131,29 @@ const passingChecks: PullRequest["checks"] = {
   failedCount: 0,
   pendingCount: 0,
 };
+
+it("refreshes the installed owner while the Info row reads the existing keyed cache", async () => {
+  const info = renderSlot(
+    app.threadInfoRows[0]!,
+    {
+      threadId: "thr_info",
+      projectId: "proj_info",
+      environment: { id: "env_info" },
+    },
+    {
+      rpc: {
+        pullRequests: () => ({
+          env_info: { outcome: "available", pullRequest: pullRequest() },
+        }),
+      },
+    },
+  );
+  await info.findByRole("link", { name: /Pull request/i });
+  expect(requests).toEqual([
+    { id: "pr-copy", method: "refresh", input: { environmentId: "env_info" } },
+  ]);
+  expect(info.rpcCalls.map((call) => call.method)).toEqual(["pullRequests"]);
+});
 
 const registration = app.threadRowMetadata[0]!;
 interface RowProps {
@@ -201,6 +250,64 @@ describe("pull request row metadata", () => {
     expect(view.inspection.rpcCalls).toMatchObject([
       { method: "pullRequests", input: { keys: ["env_other", "env_row"] } },
     ]);
+  });
+
+  it("draws the PRs of the environments a thread with none works in", async () => {
+    const shared = pullRequest();
+    const other = pullRequest({
+      number: 7001,
+      url: "https://github.com/get-bb/bb/pull/7001",
+    });
+    const harness = thread(null, "thr_harness", [
+      "env_made",
+      "env_same_pr",
+      "env_other_pr",
+      "env_absent",
+    ]);
+    const view = renderRow(
+      { thread: harness, listed: [harness, thread("env_row")] },
+      {
+        env_row: { outcome: "absent" },
+        env_made: { outcome: "available", pullRequest: shared },
+        env_same_pr: { outcome: "available", pullRequest: shared },
+        env_other_pr: { outcome: "available", pullRequest: other },
+        env_absent: { outcome: "absent" },
+      },
+    );
+    const badges = await view.findAllByRole("img", { name: /Pull request #/ });
+    expect(badges.map((badge) => badge.textContent)).toEqual([
+      "#6143",
+      "#7001",
+    ]);
+    expect(view.inspection.rpcCalls).toMatchObject([
+      {
+        method: "pullRequests",
+        input: {
+          keys: [
+            "env_absent",
+            "env_made",
+            "env_other_pr",
+            "env_row",
+            "env_same_pr",
+          ],
+        },
+      },
+    ]);
+  });
+
+  it("ignores the environments a thread with its own environment works in", async () => {
+    const view = renderRow(
+      { thread: thread("env_row", "thr_row", ["env_made"]) },
+      {
+        env_row: { outcome: "absent" },
+        env_made: { outcome: "available", pullRequest: pullRequest() },
+      },
+    );
+    await waitFor(() => expect(view.inspection.rpcCalls).toHaveLength(1));
+    expect(view.inspection.rpcCalls[0]).toMatchObject({
+      input: { keys: ["env_row"] },
+    });
+    expect(view.queryByRole("img")).toBeNull();
   });
 
   it.each<[string, EnvironmentPullRequest]>([

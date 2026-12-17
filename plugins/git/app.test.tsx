@@ -5,11 +5,20 @@ import {
 } from "@get-bb/plugin-sdk/testing";
 
 import { expect, it, vi } from "vitest";
+import { threadContext } from "./ui/test-thread-context.js";
 import { loadPluginApp } from "@get-bb/plugin-sdk/testing/app";
 
-const app = await loadPluginApp(() => import("./app.js"));
+const { threads, environments } = threadContext();
+const app = await loadPluginApp(() => import("./app.js"), {
+  pluginId: "bb--git",
+  threads,
+  environments,
+});
 
-it("registers the Diff tab, Info rows and sections, the changed files item, and the Commit header action", () => {
+it("registers the Diff tab, Info rows and sections, the worktrees and changed files items, and the Commit header action", () => {
+  expect(app).toMatchObject({
+    appSlots: [{ kind: "outlet", id: "diff-actions", mode: "list" }],
+  });
   expect(app.tabs).toMatchObject([
     {
       id: "diff",
@@ -31,8 +40,15 @@ it("registers the Diff tab, Info rows and sections, the changed files item, and 
   expect(app.threadInfoSections.map((section) => section.id)).toEqual([
     "commits",
     "uncommitted-changes",
+    "worktrees",
   ]);
   expect(app.threadContextItems).toMatchObject([
+    {
+      id: "worktrees",
+      group: "1_related",
+      order: 20,
+      card: { kind: "section" },
+    },
     {
       id: "changed-files",
       group: "3_git",

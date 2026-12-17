@@ -18,6 +18,7 @@ import type { ServerConfig } from "@bb/config/server";
 import { isLoopbackHostname } from "@bb/config/loopback";
 import { toOptionalString } from "@bb/config/strings";
 import { createLogger } from "@bb/logger";
+import { isUndiciPausedParserFinishAssertion } from "@bb/process-utils";
 import {
   getAppSettings,
   getDisabledProviderIds,
@@ -33,6 +34,7 @@ import { initDb } from "./db.js";
 import { createApp } from "./server.js";
 import { PendingInteractionLifecycle } from "./services/interactions/pending-interactions.js";
 import { createMachineAuthService } from "./services/machine-auth.js";
+import { createThreadTokens } from "./services/threads/thread-tokens.js";
 import { resolveBuiltinSkillsRootPath } from "./services/skills/builtin-skills-copy.js";
 import { SkillTreeRegistry } from "./services/skills/injected-skills.js";
 import { PluginHostArtifactRegistry } from "./services/plugins/plugin-host-artifact-registry.js";
@@ -72,6 +74,7 @@ import type { ServerLogger, ServerRuntimeConfig } from "./types.js";
 import { NotificationHub } from "./ws/hub.js";
 import { startDaemonLivenessChecks } from "./ws/daemon-protocol.js";
 import { WatchInterestCoordinator } from "./ws/watch-interests.js";
+import { notifyThreadsOfWorkEnvironmentChanges } from "./services/threads/thread-work-environment-changes.js";
 import { HostSharedPortCoordinator } from "./ws/host-shared-ports.js";
 import { disconnectImportedDaemonSessions } from "./internal/session-owner-side-effects.js";
 import {
@@ -199,6 +202,7 @@ export async function runServer(serverConfig: ServerConfig): Promise<void> {
   const walCheckpointer = startWalCheckpointer({ logger });
   walCheckpointer.attach(db.$client);
   const watchInterests = new WatchInterestCoordinator({ db, hub });
+  notifyThreadsOfWorkEnvironmentChanges({ db, hub });
   const sharedPorts = new HostSharedPortCoordinator({ db, hub });
   const lifecycleDedupers = createLifecycleDedupers();
   const appUrl = toOptionalString(serverConfig.BB_APP_URL);
@@ -275,6 +279,10 @@ export async function runServer(serverConfig: ServerConfig): Promise<void> {
     logger,
   });
   await machineAuth.ensureReady();
+  const threadTokens = await createThreadTokens({
+    dataDir: serverConfig.BB_DATA_DIR,
+    db,
+  });
   const skillTreeRegistry = new SkillTreeRegistry();
   const pluginHostArtifacts = new PluginHostArtifactRegistry();
   const projectSkillIndexes = createProjectSkillIndexCache();
@@ -289,6 +297,7 @@ export async function runServer(serverConfig: ServerConfig): Promise<void> {
     lifecycleDedupers,
     logger,
     machineAuth,
+    threadTokens,
     providerRegistry,
     pluginHostArtifacts,
     aiServices,
@@ -322,6 +331,7 @@ export async function runServer(serverConfig: ServerConfig): Promise<void> {
     lifecycleDedupers,
     logger,
     machineAuth,
+    threadTokens,
     pendingInteractions,
     pluginHostArtifacts,
     providerRegistry,
@@ -409,6 +419,7 @@ export async function runServer(serverConfig: ServerConfig): Promise<void> {
       lifecycleDedupers,
       logger,
       machineAuth,
+      threadTokens,
       pendingInteractions,
       providerRegistry,
       pluginHostArtifacts,
@@ -443,6 +454,7 @@ export async function runServer(serverConfig: ServerConfig): Promise<void> {
       lifecycleDedupers,
       logger,
       machineAuth,
+      threadTokens,
       pendingInteractions,
       providerRegistry,
       pluginHostArtifacts,
@@ -473,6 +485,7 @@ export async function runServer(serverConfig: ServerConfig): Promise<void> {
     lifecycleDedupers,
     logger,
     machineAuth,
+    threadTokens,
     pendingInteractions,
     providerRegistry,
     pluginHostArtifacts,
@@ -490,6 +503,7 @@ export async function runServer(serverConfig: ServerConfig): Promise<void> {
     lifecycleDedupers,
     logger,
     machineAuth,
+    threadTokens,
     pendingInteractions,
     providerRegistry,
     pluginHostArtifacts,
@@ -667,6 +681,13 @@ export async function runServer(serverConfig: ServerConfig): Promise<void> {
   }
 
   process.on("uncaughtException", (error: unknown) => {
+    if (isUndiciPausedParserFinishAssertion(error)) {
+      logger.warn(
+        { err: error },
+        "Contained undici assert(!this.paused) from a fetch response socket ending under backpressure (nodejs/undici#5360)",
+      );
+      return;
+    }
     if (pluginService.handleUncaughtException(error)) return;
     const message =
       error instanceof Error ? (error.stack ?? error.message) : String(error);

@@ -15,7 +15,6 @@ import type {
   PluginEnvironmentProviderInputsRegistration,
   PluginMachineProviderInputsRegistration,
   PluginPendingInteractionRegistration,
-  PluginFileOpenerRegistration,
   PluginHomepageSectionRegistration,
   ExperimentalMessageMetadataRegistration,
   PluginMessageDirectiveRegistration,
@@ -40,6 +39,7 @@ import type {
   PluginTimelineRendererRegistration,
 } from "@get-bb/plugin-sdk";
 import {
+  type CollectedAppSlot,
   type CollectedPluginCommandRegistration,
   type CollectedPluginMessageActionRegistration,
   type LegacyThreadPanelActionRegistration,
@@ -52,6 +52,7 @@ import {
   type CollectedManagedSidebarFooterItem,
   type CollectedSidebarFooterItem,
   type CollectedSidebarNavigationRegistration,
+  type CollectedFileOpenerRegistration,
   type CollectedThreadContextCardSectionRegistration,
   collectPluginAppRegistrations,
   type CollectedThreadContextItemRegistration,
@@ -74,6 +75,8 @@ const coreThreadInfoSections = collectCoreContributionSlots(
 );
 
 export interface PluginRegistrationSet {
+  appContext?: object;
+  appSlots?: readonly CollectedAppSlot[];
   homepageSections: readonly PluginHomepageSectionRegistration[];
   settingsSections: readonly PluginSettingsSectionRegistration[];
   appOverlays?: readonly ExperimentalAppOverlayRegistration[];
@@ -102,7 +105,7 @@ export interface PluginRegistrationSet {
   threadContextCardSections?: readonly CollectedThreadContextCardSectionRegistration[];
   threadActions?: readonly PluginThreadActionRegistration<unknown>[];
   browserToolbarActions?: readonly ExperimentalPluginBrowserToolbarActionRegistration[];
-  fileOpeners: readonly PluginFileOpenerRegistration[];
+  fileOpeners: readonly CollectedFileOpenerRegistration[];
   sourceCodeRenderers?: readonly PluginSourceCodeRendererRegistration[];
   diffRenderers?: readonly PluginDiffRendererRegistration[];
   composers?: readonly ExperimentalComposerRegistration[];
@@ -190,7 +193,7 @@ export interface PluginThreadActionSlot
 export interface PluginBrowserToolbarActionSlot
   extends ExperimentalPluginBrowserToolbarActionRegistration, PluginSlotBase {}
 export interface PluginFileOpenerSlot
-  extends PluginFileOpenerRegistration, PluginSlotBase {}
+  extends CollectedFileOpenerRegistration, PluginSlotBase {}
 export interface PluginSourceCodeRendererSlot
   extends PluginSourceCodeRendererRegistration, PluginSlotBase {}
 export interface PluginDiffRendererSlot
@@ -218,6 +221,7 @@ export interface PluginMachineProviderInputsSlot
   extends PluginMachineProviderInputsRegistration, PluginSlotBase {}
 
 export interface PluginSlotSnapshot {
+  appSlots: readonly (CollectedAppSlot & PluginSlotBase)[];
   homepageSections: readonly PluginHomepageSectionSlot[];
   settingsSections: readonly PluginSettingsSectionSlot[];
   appOverlays: readonly ExperimentalAppOverlaySlot[];
@@ -259,6 +263,7 @@ export interface PluginSlotSnapshot {
 }
 
 export const EMPTY_PLUGIN_SLOT_SNAPSHOT: PluginSlotSnapshot = {
+  appSlots: [],
   homepageSections: [],
   settingsSections: [],
   appOverlays: [],
@@ -308,6 +313,7 @@ export type PluginSlotKind = keyof PluginSlotSnapshot;
 type SlotKind = PluginSlotKind;
 
 const SLOT_KINDS: readonly SlotKind[] = [
+  "appSlots",
   "homepageSections",
   "settingsSections",
   "appOverlays",
@@ -436,6 +442,7 @@ function flattenRegistrations(
     ),
   ];
   return {
+    appSlots: stamp(set.appSlots),
     homepageSections: stamp(set.homepageSections),
     settingsSections: stamp(set.settingsSections),
     appOverlays: stamp(set.appOverlays),
@@ -680,6 +687,10 @@ export function beginPluginSlotBatch(options: {
 
 export function flushPluginSlotChanges(): void {
   flushChange();
+}
+
+export function getPluginAppContext(pluginId: string) {
+  return registrationsByPluginId.get(pluginId)?.appContext;
 }
 
 export function setPluginSlotRegistrations(

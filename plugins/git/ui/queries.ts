@@ -2,10 +2,11 @@ import {
   experimental_useRpcKeyedQuery as useRpcKeyedQuery,
   experimental_useRpcMutation as useRpcMutation,
   experimental_useRpcQuery as useRpcQuery,
-  useSdk,
   useSettings,
 } from "@get-bb/plugin-sdk/app";
-import { useEffect, useState } from "react";
+import { useState } from "react";
+import type { AppContext, environments } from "@get-bb/plugin-sdk/next";
+import { createContextHook, useObserve } from "@get-bb/plugin-sdk/next/react";
 import { useDebounceValue } from "usehooks-ts";
 import {
   createGitStatusHook,
@@ -26,6 +27,22 @@ export const useGitStatus = createGitStatusHook(useGitStatusQuery);
 
 export const useGitWorkspaces = createGitWorkspacesHook(useGitStatusQuery);
 
+export function useGitStatusRows(environmentIds: readonly string[]) {
+  return useGitStatusQuery({
+    keys: [...environmentIds],
+    enabled: environmentIds.length > 0,
+  }).data;
+}
+
+export function useGitOtherRepoChanges(environmentIds: readonly string[]) {
+  return useRpcKeyedQuery({
+    contract: gitRpcContract,
+    method: "otherRepoChanges",
+    keys: environmentIds,
+    enabled: environmentIds.length > 0,
+  }).data;
+}
+
 export function useShowGitChanges(): boolean {
   return useSettings().values?.[GIT_SHOW_CHANGES_SETTING] === true;
 }
@@ -34,44 +51,42 @@ export function useShowCommitButton(): boolean {
   return useSettings().values?.[GIT_SHOW_COMMIT_BUTTON_SETTING] === true;
 }
 
-const workspacePaths = new Map<string, string | null>();
-
-export function useWorkspacePath(environmentId: string): string | null {
-  const sdk = useSdk();
-  const [loaded, setLoaded] = useState(() => ({
-    environmentId,
-    path: workspacePaths.get(environmentId) ?? null,
-  }));
-  useEffect(() => {
-    if (workspacePaths.has(environmentId)) return;
-    let cancelled = false;
-    sdk.environments.get({ environmentId }).then(
-      (environment) => {
-        workspacePaths.set(environmentId, environment.path);
-        if (!cancelled) setLoaded({ environmentId, path: environment.path });
-      },
-      () => undefined,
-    );
-    return () => {
-      cancelled = true;
-    };
-  }, [environmentId, sdk]);
-  return loaded.environmentId === environmentId
-    ? loaded.path
-    : (workspacePaths.get(environmentId) ?? null);
+export interface GitEnvironmentDetails {
+  path: string;
+  hostId: string;
 }
 
-export function useGitRepoCount(
-  environmentId: string | null,
-  enabled: boolean,
-): number | undefined {
+const useWorkspace = createContextHook<{
+  contextType: AppContext<{ environments: typeof environments }>;
+}>();
+
+export function useEnvironmentDetails(
+  environmentId: string,
+): GitEnvironmentDetails | null {
+  const ctx = useWorkspace();
+  const current = useObserve(
+    environmentId ? ctx.environments.observe(environmentId) : undefined,
+  )?.data;
+  return current?.path == null
+    ? null
+    : { path: current.path, hostId: current.hostId };
+}
+
+export function useGitRepos(environmentId: string | null, enabled = true) {
   const query = useRpcQuery({
     contract: gitRpcContract,
     method: "repos",
     input: { environmentId: environmentId ?? "" },
     enabled: enabled && environmentId !== null,
   });
-  return query.data?.repos.length;
+  return query.data?.repos;
+}
+
+export function useGitRepoCount(
+  environmentId: string | null,
+  enabled: boolean,
+): number | undefined {
+  return useGitRepos(environmentId, enabled)?.length;
 }
 
 export function useGitViewed(args: {

@@ -1,4 +1,6 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
+import type app from "../app";
+import { usePluginContext, useObserve } from "@get-bb/plugin-sdk/next/react";
 import { toast } from "sonner";
 import {
   githubPrStatusRpcContract,
@@ -6,10 +8,7 @@ import {
   type PullRequestMergeMethod,
 } from "../contract";
 import { useRefetchOnShowAndFocus } from "./refetch-on-show";
-import {
-  experimental_useRpcKeyedQuery as useRpcKeyedQuery,
-  experimental_useRpcMutation as useRpcMutation,
-} from "@get-bb/plugin-sdk/app";
+import { experimental_useRpcKeyedQuery as useRpcKeyedQuery } from "@get-bb/plugin-sdk/app";
 
 export interface EnvironmentPullRequestState {
   isLoading: boolean;
@@ -28,18 +27,16 @@ export function useEnvironmentPullRequest(
     enabled,
   });
   const row = environmentId ? query.data?.[environmentId] : undefined;
-  const refresh = useRpcMutation({
-    contract: githubPrStatusRpcContract,
-    method: "refresh",
-  });
+  const {
+    status: { refresh },
+  } = usePluginContext<typeof app>();
   const shown = enabled && environmentId ? environmentId : null;
   useRefetchOnShowAndFocus({
     shown,
     loaded: row !== undefined,
     refetch: query.refetch,
     refreshOnShow: () => {
-      if (shown !== null)
-        refresh.mutate({ environmentId: shown }).catch(() => {});
+      if (shown !== null) refresh({ environmentId: shown }).catch(() => {});
     },
   });
 
@@ -47,6 +44,75 @@ export function useEnvironmentPullRequest(
     isLoading: enabled && query.error === null && row === undefined,
     pullRequest: row?.outcome === "available" ? row.pullRequest : null,
   };
+}
+
+export interface EnvironmentPullRequestEntry {
+  environmentId: string;
+  pullRequest: PullRequest;
+}
+
+const NO_ENVIRONMENTS: readonly string[] = [];
+
+function useEnvironmentPullRequests(
+  environmentIds: readonly string[],
+): readonly EnvironmentPullRequestEntry[] {
+  const enabled = environmentIds.length > 0;
+  const query = useRpcKeyedQuery({
+    contract: githubPrStatusRpcContract,
+    method: "pullRequests",
+    keys: [...environmentIds],
+    enabled,
+  });
+  const {
+    status: { refresh },
+  } = usePluginContext<typeof app>();
+  const rows = query.data;
+  useRefetchOnShowAndFocus({
+    shown: enabled ? environmentIds.join("\n") : null,
+    loaded: environmentIds.every((id) => rows?.[id] !== undefined),
+    refetch: query.refetch,
+    refreshOnShow: () => {
+      for (const environmentId of environmentIds) {
+        refresh({ environmentId }).catch(() => {});
+      }
+    },
+  });
+  return useMemo(() => {
+    const seen = new Set<string>();
+    return environmentIds.flatMap((environmentId) => {
+      const row = rows?.[environmentId];
+      if (row?.outcome !== "available" || seen.has(row.pullRequest.url)) {
+        return [];
+      }
+      seen.add(row.pullRequest.url);
+      return [{ environmentId, pullRequest: row.pullRequest }];
+    });
+  }, [environmentIds, rows]);
+}
+
+const NO_PULL_REQUESTS: readonly EnvironmentPullRequestEntry[] = [];
+
+export function useThreadPullRequests(
+  thread: { threadId: string; environment: { id: string } | null },
+  options: { enabled?: boolean } = {},
+): readonly EnvironmentPullRequestEntry[] {
+  const enabled = options.enabled ?? true;
+  const ownId = enabled ? (thread.environment?.id ?? null) : null;
+  const own = useEnvironmentPullRequest(ownId).pullRequest;
+  const ctx = usePluginContext<typeof app>();
+  const state = useObserve(
+    enabled && thread.environment === null && thread.threadId
+      ? ctx.threads.observe(thread.threadId)
+      : undefined,
+  );
+  const made = useEnvironmentPullRequests(
+    state?.thread?.workEnvironmentIds ?? NO_ENVIRONMENTS,
+  );
+  return useMemo(() => {
+    if (thread.environment === null) return made;
+    if (ownId === null || own === null) return NO_PULL_REQUESTS;
+    return [{ environmentId: ownId, pullRequest: own }];
+  }, [made, own, ownId, thread.environment]);
 }
 
 const MERGE_METHOD_STORAGE_KEY = "bb.pullRequest.mergeMethod";
@@ -97,42 +163,42 @@ async function runWithToast(
 }
 
 export function usePullRequestActions(environmentId: string) {
-  const markReady = useRpcMutation({
-    contract: githubPrStatusRpcContract,
-    method: "markReady",
-  });
-  const markDraft = useRpcMutation({
-    contract: githubPrStatusRpcContract,
-    method: "markDraft",
-  });
-  const merge = useRpcMutation({
-    contract: githubPrStatusRpcContract,
-    method: "merge",
-  });
+  const { status: pullRequest } = usePluginContext<typeof app>();
+  const [pending, setPending] = useState(0);
+  async function act(
+    copy: ActionToastCopy,
+    run: () => Promise<{ message: string }>,
+  ) {
+    setPending((count) => count + 1);
+    try {
+      await runWithToast(copy, run);
+    } finally {
+      setPending((count) => count - 1);
+    }
+  }
   const [mergeMethod, setMergeMethod] = useState(readMergeMethod);
   return {
-    isPending: markReady.isPending || markDraft.isPending || merge.isPending,
+    isPending: pending > 0,
     mergeMethod,
     markReady: () =>
-      runWithToast(
-        { loading: "Marking pull request ready", ...UPDATE_FAILURE },
-        () => markReady.mutate({ environmentId }),
+      act({ loading: "Marking pull request ready", ...UPDATE_FAILURE }, () =>
+        pullRequest.markReady({ environmentId }),
       ),
     markDraft: () =>
-      runWithToast(
+      act(
         { loading: "Converting pull request to draft", ...UPDATE_FAILURE },
-        () => markDraft.mutate({ environmentId }),
+        () => pullRequest.markDraft({ environmentId }),
       ),
     merge: (method: PullRequestMergeMethod) => {
       window.localStorage.setItem(MERGE_METHOD_STORAGE_KEY, method);
       setMergeMethod(method);
-      return runWithToast(
+      return act(
         {
           loading: MERGE_LOADING_TITLES[method],
           failure: "Failed to merge pull request",
           fallback: "Pull request was not merged",
         },
-        () => merge.mutate({ environmentId, method }),
+        () => pullRequest.merge({ environmentId, method }),
       );
     },
   };

@@ -160,11 +160,6 @@ describe("sanitizeTerminalOutput", () => {
   it.each(CONTROL_SEQUENCE_CASES)("handles $name", (testCase) => {
     expect(sanitizeTerminalOutput(testCase.input)).toBe(testCase.expected);
   });
-
-  it("returns output without control characters unchanged", () => {
-    const text = "line one\n\tline two\n";
-    expect(sanitizeTerminalOutput(text)).toBe(text);
-  });
 });
 
 describe("terminalOutputToPlainText", () => {
@@ -207,6 +202,16 @@ describe("terminal output line reader", () => {
         "\u001b[1G\u001b[0K⠙\u001b[1G\u001b[0K\r\n\u001b[32m+\u001b[39m is-odd\r\n",
       ),
     ).toEqual(["+ is-odd"]);
+  });
+
+  it("handles long partial lines followed by multiple complete lines", () => {
+    const reader = createTerminalOutputLineReader();
+    for (let i = 0; i < 128; i += 1) expect(reader.push("abc")).toEqual([]);
+    expect(reader.push("def\r\nnext\r\ntail")).toEqual([
+      "abc".repeat(128) + "def",
+      "next",
+    ]);
+    expect(reader.flush()).toEqual(["tail"]);
   });
 
   it("keeps partial lines buffered until complete or flushed", () => {

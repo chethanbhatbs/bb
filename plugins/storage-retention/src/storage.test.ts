@@ -12,14 +12,20 @@ import {
 } from "@get-bb/plugin-sdk/testing";
 import { experimental_createHostEntryHarness } from "@get-bb/plugin-sdk/testing/host";
 import { resolveDevInstanceConfig } from "../../../packages/config/src/runtime.js";
-import hostEntry from "./host.js";
-import plugin from "./server.js";
+import { createStorageHostEntry } from "./host.js";
+import entry from "./server.js";
+import { testFactory } from "@get-bb/plugin-sdk/next";
+const plugin = testFactory(entry);
 import { hostStorageContract } from "./host-contract.js";
-import { storageRpc } from "./contract.js";
+import { retention } from "./contract.js";
 import {
   hostStorageListResponseSchema,
   hostStorageResponseSchema,
 } from "./storage-types.js";
+
+function startWorker() {
+  return experimental_createHostEntryHarness(createStorageHostEntry());
+}
 
 const directories: string[] = [];
 afterEach(async () => {
@@ -114,7 +120,7 @@ it("queues thread cleanup and bulk maintenance in order and continues after a fa
     },
   });
   try {
-    plugin(host.bb);
+    await plugin(host.bb);
     await host.harness.callRpc("scanHost", { hostId: "host_test" });
     await expect
       .poll(
@@ -133,7 +139,7 @@ it("queues thread cleanup and bulk maintenance in order and continues after a fa
     pending.get("thr_other")!.resolve();
     await other;
     const queued = { kind: "thread", threadId: "thr_two" };
-    const second = storageRpc.startEntryCleanup.output.parse(
+    const second = retention.methods.startEntryCleanup.output.parse(
       await host.harness.callRpc("startEntryCleanup", queued),
     );
     await expect(
@@ -276,7 +282,7 @@ it.each([
         await host.harness.callRpc("host", { hostId: "host_test" }),
       );
     try {
-      plugin(host.bb);
+      await plugin(host.bb);
       await host.harness.callRpc("scanHost", { hostId: "host_test" });
       await expect
         .poll(async () =>
@@ -416,7 +422,7 @@ it.each([false, true])(
       path.join(root, ".bb-trash-orphan", "data"),
       Buffer.alloc(32768),
     );
-    const worker = experimental_createHostEntryHarness(hostEntry);
+    const worker = startWorker();
     let active = true;
     const host = createFakePluginHost({
       pluginId: "storage-retention",
@@ -485,7 +491,7 @@ it.each([false, true])(
       },
     });
     try {
-      plugin(host.bb);
+      await plugin(host.bb);
       expect(
         await host.harness.callRpc("host", { hostId: "host_test" }),
       ).toEqual({
@@ -634,7 +640,7 @@ it("reads only the threads a report needs: non-empty storage entries by id and t
     }),
   ];
   const requestedThreadIds = new Set<string>();
-  const worker = experimental_createHostEntryHarness(hostEntry);
+  const worker = startWorker();
   const host = createFakePluginHost({
     pluginId: "storage-retention",
     experimental_hostEntry: true,
@@ -692,7 +698,7 @@ it("reads only the threads a report needs: non-empty storage entries by id and t
     },
   });
   try {
-    plugin(host.bb);
+    await plugin(host.bb);
     await host.harness.callRpc("scanAll", null);
     await expect
       .poll(async () => {
@@ -768,7 +774,7 @@ it("rescans only the machine that reconnected when development cleanup is on", a
   } satisfies Parameters<typeof createFakePluginHost>[0];
   let host = createFakePluginHost(options);
   try {
-    plugin(host.bb);
+    await plugin(host.bb);
     const saved = await host.harness.behavior.runCli([
       "retention",
       "--delete-dev-data-on-checkout-removal",
@@ -815,7 +821,7 @@ it("deletes only large files from archived threads on scanned online machines, k
     resolve: () => void;
     reject: (error: Error) => void;
   } | null = null;
-  const worker = experimental_createHostEntryHarness(hostEntry);
+  const worker = startWorker();
   const threads = [
     makeThreadResponse({ id: "thr_live", status: "idle" }),
     makeThreadResponse({ id: "thr_small", status: "idle", archivedAt: 1 }),
@@ -875,7 +881,7 @@ it("deletes only large files from archived threads on scanned online machines, k
     },
   });
   try {
-    plugin(host.bb);
+    await plugin(host.bb);
     await expect(
       host.harness.callRpc("clearArchivedFiles", { hostId: "host_test" }),
     ).rejects.toThrow("Scan the machine");
@@ -999,7 +1005,7 @@ it.runIf(process.platform !== "win32")(
     );
     for (const name of names)
       await fs.writeFile(path.join(target, name), Buffer.alloc(size, 1));
-    const worker = experimental_createHostEntryHarness(hostEntry);
+    const worker = startWorker();
     try {
       const result = await worker.experimental_call("discardLargeFiles", {
         rootPath: root,
@@ -1056,7 +1062,7 @@ it.skipIf(process.platform === "win32")(
     };
     const busy = run(path.join(root, "thr_busy", "checkout"));
     const neighbor = run(path.join(root, "thr_neighbor"));
-    const worker = experimental_createHostEntryHarness(hostEntry);
+    const worker = startWorker();
     try {
       await once(busy.child, "spawn");
       expect(
@@ -1082,7 +1088,7 @@ it("rejects traversal and symlinks without deleting their targets", async () => 
   const outside = await directory();
   await fs.writeFile(path.join(outside, "keep"), "keep");
   await fs.symlink(outside, path.join(root, "thr_link"));
-  const worker = experimental_createHostEntryHarness(hostEntry);
+  const worker = startWorker();
   try {
     await expect(
       worker.experimental_call("discard", {
@@ -1176,7 +1182,7 @@ it("keeps cleanup available during a scan and leaves cleared storage out of its 
       await host.harness.callRpc("host", { hostId: "host_test" }),
     );
   try {
-    plugin(host.bb);
+    await plugin(host.bb);
     await host.harness.callRpc("scanHost", { hostId: "host_test" });
     await expect
       .poll(async () => (await status()).report?.threadsWithStorageCount)
@@ -1205,6 +1211,56 @@ it("keeps cleanup available during a scan and leaves cleared storage out of its 
     release();
     await host.harness.dispose();
   }
+});
+
+it("cancels the selected machine's in-flight measurement when the plugin unloads", async () => {
+  const hostId = "host_selected";
+  const { bb, harness } = createFakePluginHost({
+    pluginId: "storage-retention",
+    experimental_hostEntry: true,
+    experimental_callHostRpc: async ({ method, signal }) => {
+      if (method === "homeDirectory") return "/fixture";
+      if (method === "capacity") return { totalBytes: 2048, freeBytes: 1024 };
+      if (method !== "measure" || !signal)
+        throw Error("Expected a cancellable scan");
+      await once(signal, "abort");
+      return { targets: [], largeFiles: [] };
+    },
+    sdk: {
+      hosts: {
+        get: async () => ({
+          ...makeHostResponse({ id: hostId, status: "connected" }),
+          threadStorageRootPath: "/storage",
+        }),
+      },
+      projects: { list: async () => [] },
+      environments: { list: async () => [] },
+      threads: { list: async () => [] },
+    },
+  });
+  const calls = harness.experimental_hostRpcCalls;
+  try {
+    await plugin(bb);
+    await harness.callRpc("scanHost", { hostId });
+    await expect.poll(() => calls.at(-1)?.method).toBe("measure");
+    expect(calls.at(-1)).toMatchObject({
+      hostId,
+      timeoutMs: 30 * 60_000,
+      input: {
+        timeoutMs: 29 * 60_000,
+        targets: [{ path: "/storage", perChild: true }],
+      },
+    });
+    expect(calls.at(-1)?.signal?.aborted).toBe(false);
+  } finally {
+    await harness.dispose();
+  }
+  expect(calls.at(-1)?.signal?.aborted).toBe(true);
+  expect(calls.map((call) => [call.hostId, call.method])).toEqual([
+    [hostId, "homeDirectory"],
+    [hostId, "capacity"],
+    [hostId, "measure"],
+  ]);
 });
 
 it("fails a scan visibly so it can be retried", async () => {
@@ -1238,7 +1294,7 @@ it("fails a scan visibly so it can be retried", async () => {
     },
   });
   try {
-    plugin(host.bb);
+    await plugin(host.bb);
     await host.harness.callRpc("scanHost", { hostId: "host_test" });
     await expect
       .poll(
@@ -1391,7 +1447,7 @@ it("counts distinct live managed worktrees for machine projects, including empty
     },
   });
   try {
-    plugin(host.bb);
+    await plugin(host.bb);
     await host.harness.callRpc("scanHost", { hostId: "host_test" });
     await expect
       .poll(
@@ -1498,7 +1554,7 @@ it("finds worktrees created outside BB, removes only safe ones in bulk, and forc
     createdAt: 0,
     updatedAt: 0,
   };
-  const worker = experimental_createHostEntryHarness(hostEntry);
+  const worker = startWorker();
   let removalGate: Promise<void> | null = null;
   let releaseRemoval = () => {};
   let removalCompleted = (_paths: string[]) => {};
@@ -1592,7 +1648,7 @@ it("finds worktrees created outside BB, removes only safe ones in bulk, and forc
       await host.harness.callRpc("host", { hostId: "host_test" }),
     ).report;
   try {
-    plugin(host.bb);
+    await plugin(host.bb);
     await host.harness.callRpc("scanHost", { hostId: "host_test" });
     await expect
       .poll(async () => (await report()) !== null, { timeout: 30_000 })
@@ -1896,7 +1952,7 @@ it("recovers developer checkout paths from launch records, old runtime records, 
   await fs.mkdir(staleLock);
   await fs.utimes(staleLock, new Date(0), new Date(0));
   await fs.mkdir(path.join(rootPath, "runtime", "daemon.lock.lock"));
-  const worker = experimental_createHostEntryHarness(hostEntry);
+  const worker = startWorker();
   try {
     const result = await worker.experimental_call("inspectDeveloperEntries", {
       rootPath,
@@ -1980,7 +2036,7 @@ it.skipIf(process.platform === "win32")(
         startedAt: new Date().toISOString(),
       }),
     );
-    const worker = experimental_createHostEntryHarness(hostEntry);
+    const worker = startWorker();
     try {
       expect(
         await worker.experimental_call("removeDeveloperEntries", {
@@ -2057,7 +2113,7 @@ it.skipIf(process.platform === "win32")(
       }),
     );
     await fs.rm(path.join(fakeHome, "gone"), { recursive: true });
-    const worker = experimental_createHostEntryHarness(hostEntry);
+    const worker = startWorker();
     const host = createFakePluginHost({
       pluginId: "storage-retention",
       dataDir: path.join(rootPath, "self"),
@@ -2096,7 +2152,7 @@ it.skipIf(process.platform === "win32")(
       },
     });
     try {
-      plugin(host.bb);
+      await plugin(host.bb);
       await host.harness.callRpc("scanHost", { hostId: "host_test" });
       await expect
         .poll(
@@ -2253,7 +2309,7 @@ it.skipIf(process.platform === "win32")(
       JSON.stringify({ repoRoot: path.join(fakeHome, "plain", "bb") }),
     );
     await fs.symlink(target, path.join(rootPath, "linked"));
-    const worker = experimental_createHostEntryHarness(hostEntry);
+    const worker = startWorker();
     try {
       expect(
         await worker.experimental_call("removeDeveloperEntries", {
@@ -2305,7 +2361,7 @@ it("only clears opted-in archives, retries stopped and offline threads after rel
       "keep until archived",
     );
   }
-  const worker = experimental_createHostEntryHarness(hostEntry);
+  const worker = startWorker();
   let online = true;
   let host = createFakePluginHost({
     pluginId: "storage-retention",
@@ -2347,7 +2403,7 @@ it("only clears opted-in archives, retries stopped and offline threads after rel
       archiveAfterDays: null,
       deleteAfterDays: null,
     });
-    plugin(host.bb);
+    await plugin(host.bb);
     await host.harness.behavior.emitThreadEvent("thread.archived", {
       thread: threads.get("thr_default")!,
     });
@@ -2483,7 +2539,7 @@ it("waits for storage inventory for detached archives and persists backoff for f
       deleteStorageOnArchive: true,
       deleteDevDataOnCheckoutRemoval: false,
     });
-    plugin(host.bb);
+    await plugin(host.bb);
     await host.harness.behavior.emitThreadEvent("thread.archived", { thread });
     const calls = host.harness.inspection.sdk.callsTo("threads.get").length;
     await host.harness.behavior.runSchedule("archive-storage-cleanup");
@@ -2562,7 +2618,7 @@ it("stops retrying archive storage cleanup once its thread no longer exists", as
       deleteStorageOnArchive: true,
       deleteDevDataOnCheckoutRemoval: false,
     });
-    plugin(host.bb);
+    await plugin(host.bb);
     await host.harness.behavior.emitThreadEvent("thread.archived", { thread });
     exists = false;
     await host.harness.behavior.runSchedule("archive-storage-cleanup");
@@ -2672,7 +2728,7 @@ it("clears a thread's workspace and deletes its environment once no live thread 
     ].map((thread) => [thread.id, thread]),
   );
   const deleted: string[] = [];
-  const worker = experimental_createHostEntryHarness(hostEntry);
+  const worker = startWorker();
   const host = createFakePluginHost({
     pluginId: "storage-retention",
     experimental_hostEntry: true,
@@ -2764,7 +2820,7 @@ it("clears a thread's workspace and deletes its environment once no live thread 
       deleteStorageOnArchive: true,
       deleteDevDataOnCheckoutRemoval: false,
     });
-    plugin(host.bb);
+    await plugin(host.bb);
     for (const id of ["thr_owner", "thr_done", "thr_reader"])
       await host.harness.behavior.emitThreadEvent("thread.archived", {
         thread: threads.get(id)!,
@@ -2777,7 +2833,7 @@ it("clears a thread's workspace and deletes its environment once no live thread 
     await expect(
       host.harness.callRpc("clearThread", { threadId: "thr_owner" }),
     ).rejects.toThrow(
-      `contains the workspace ${path.join(root, "thr_owner", "repair")}`,
+      `contains the folder ${path.join(root, "thr_owner", "repair")}`,
     );
 
     await expect
@@ -2815,7 +2871,7 @@ it("clears a thread's workspace and deletes its environment once no live thread 
     await expect(
       host.harness.callRpc("clearThread", { threadId: "thr_kept" }),
     ).rejects.toThrow(
-      `contains the workspace ${path.join(root, "thr_kept", "scratch")}`,
+      `contains the folder ${path.join(root, "thr_kept", "scratch")}`,
     );
     expect(report.archivedFiles.threadCount).toBe(0);
     expect(report.orphanCount).toBe(2);
@@ -2869,7 +2925,7 @@ it("refreshes the storage page only for host changes it shows", async () => {
     },
   });
   try {
-    plugin(host.bb);
+    await plugin(host.bb);
     host.harness.behavior.runService("development-storage-recovery");
     const emit = (
       changes: Parameters<
@@ -2895,9 +2951,9 @@ it("refreshes the storage page only for host changes it shows", async () => {
     emit(["provider-model-catalog-changed", "provider-commands-changed"]);
     expect(refreshes()).toBe(0);
     emit(["host-connected"]);
-    expect(refreshes()).toBe(1);
+    await vi.waitFor(() => expect(refreshes()).toBe(1));
     emit(["host-disconnected"]);
-    expect(refreshes()).toBe(2);
+    await vi.waitFor(() => expect(refreshes()).toBe(2));
   } finally {
     await host.harness.lifecycle.dispose();
   }
@@ -2919,7 +2975,7 @@ it("automatically removes missing-checkout data only when enabled and online, re
         }),
       );
   }
-  const worker = experimental_createHostEntryHarness(hostEntry);
+  const worker = startWorker();
   const subscriptions = new Set<
     Parameters<BbPluginApi["sdk"]["subscribe"]>[0]
   >();
@@ -2985,7 +3041,7 @@ it("automatically removes missing-checkout data only when enabled and online, re
     },
   });
   try {
-    plugin(host.bb);
+    await plugin(host.bb);
     await host.harness.behavior.runSchedule("development-storage-cleanup");
     expect(host.harness.inspection.sdk.callsTo("hosts.list")).toHaveLength(0);
     const saved = await host.harness.behavior.runCli([
@@ -3153,7 +3209,7 @@ it.each([
         },
       },
     });
-    plugin(host.bb);
+    await plugin(host.bb);
     try {
       host.bb.storage
         .database()
@@ -3239,11 +3295,11 @@ it("refuses to clear storage containing a live Windows workspace with different 
       },
     },
   });
-  plugin(host.bb);
+  await plugin(host.bb);
   try {
     await expect(
       host.harness.callRpc("clearThread", { threadId: "thr_owner" }),
-    ).rejects.toThrow("contains the workspace");
+    ).rejects.toThrow("contains the folder");
     expect(worker).not.toHaveBeenCalled();
   } finally {
     await host.harness.lifecycle.dispose();
@@ -3350,7 +3406,7 @@ it("recovers interrupted checkouts without uncommitted changes and explains the 
               status: 409,
               code: "environment_needs_recovery",
               message:
-                "Needs recovery. Inspect the workspace, then run bb environment cleanup env_raced --recover.",
+                "Needs recovery. Inspect its folder, then run bb environment cleanup env_raced --recover.",
               body: null,
             });
           return null;
@@ -3360,7 +3416,7 @@ it("recovers interrupted checkouts without uncommitted changes and explains the 
     },
   });
   try {
-    plugin(host.bb);
+    await plugin(host.bb);
     await expect(
       host.harness.callRpc("retryWorktreeCleanup", {
         hostId: "host_test",
@@ -3474,7 +3530,7 @@ it("clears already archived threads when deleting storage on archive is turned o
     },
   });
   try {
-    plugin(host.bb);
+    await plugin(host.bb);
     await host.harness.callRpc("scanHost", { hostId: "host_test" });
     await expect
       .poll(

@@ -160,7 +160,11 @@ export function requireComponent<T>(kind: string, value: unknown): T {
   return value as T;
 }
 
-function requireFunction<T>(kind: string, field: string, value: unknown): T {
+export function requireFunction<T>(
+  kind: string,
+  field: string,
+  value: unknown,
+): T {
   if (typeof value !== "function") {
     throw new Error(`${kind}: "${field}" must be a function`);
   }
@@ -391,7 +395,8 @@ export function collectComposerCustomization(
           scope !== "thread" &&
           scope !== "queued-message" &&
           scope !== "side-chat" &&
-          scope !== "new-thread"
+          scope !== "new-thread" &&
+          scope !== "threads"
         ) {
           throw new Error(
             `${kind}: invalid scope kind ${JSON.stringify(scope)}`,

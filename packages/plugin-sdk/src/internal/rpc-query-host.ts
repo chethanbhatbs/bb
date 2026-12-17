@@ -4,7 +4,15 @@ import type {
 } from "../rpc-contract.js";
 import { experimental_PluginRpcCallError } from "../rpc-contract.js";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useIsFetching, type QueryClient } from "@tanstack/react-query";
+import type { StreamRead, StreamSnapshot } from "../client.js";
+import type { PluginRpcError } from "../rpc-contract.js";
+import { validateRpcValue } from "./rpc-validation.js";
+import {
+  QueryObserver,
+  type QueryObserverResult,
+  useIsFetching,
+  type QueryClient,
+} from "@tanstack/react-query";
 import {
   invalidateTags,
   useTaggedQuery,
@@ -24,6 +32,7 @@ import {
   jsonValueSchema,
   type JsonValue,
 } from "@bb/domain";
+import { readTag, readTags, streamKeys } from "./read-tags.js";
 import { rpcResponseTags } from "./rpc-tags.js";
 import { z } from "zod";
 import type {
@@ -36,7 +45,12 @@ import type {
 export interface RpcQueryHost {
   pluginId: string | null;
   queryClient: QueryClient;
-  call(pluginId: string, method: string, input: JsonValue): Promise<unknown>;
+  call(
+    pluginId: string,
+    method: string,
+    input: JsonValue,
+    signal?: AbortSignal,
+  ): Promise<unknown>;
   subscribe(pluginId: string): () => void;
   watch?(
     pluginId: string,
@@ -110,10 +124,11 @@ async function callRpc(
   contract: PluginRpcContract,
   method: string,
   input: JsonValue,
+  signal?: AbortSignal,
 ): Promise<RpcResponse> {
   let raw: unknown;
   try {
-    raw = await host.call(pluginId, method, input);
+    raw = await host.call(pluginId, method, input, signal);
   } catch (error) {
     throw experimental_PluginRpcCallError.from(error);
   }
@@ -141,6 +156,48 @@ async function callRpc(
   };
 }
 
+// The same deadline the bb SDK and CLI give every request. Invalidations that
+// arrive during a tagged read wait for it to settle, so a read whose response
+// never arrives would otherwise keep its query stale until the page reloads.
+export const RPC_READ_TIMEOUT_MS = 75_000;
+
+async function readRpc(
+  host: RpcQueryHost,
+  pluginId: string,
+  contract: PluginRpcContract,
+  method: string,
+  input: JsonValue,
+  signal?: AbortSignal,
+): Promise<RpcResponse> {
+  const deadline = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timedOut = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => {
+      const error = new experimental_PluginRpcCallError({
+        code: "transport_error",
+        message: `rpc "${method}" got no response within ${RPC_READ_TIMEOUT_MS / 1000} seconds`,
+      });
+      deadline.abort(error);
+      reject(error);
+    }, RPC_READ_TIMEOUT_MS);
+  });
+  try {
+    return await Promise.race([
+      callRpc(
+        host,
+        pluginId,
+        contract,
+        method,
+        input,
+        signal ? AbortSignal.any([signal, deadline.signal]) : deadline.signal,
+      ),
+      timedOut,
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 function resolvePluginId(
   host: RpcQueryHost,
   pluginId: string | undefined,
@@ -158,6 +215,117 @@ const tagsOf = (data: RpcResponse) => [
   ...data.tags,
   ...Object.values(data.keyTags).flat(),
 ];
+function readOptions(
+  host: RpcQueryHost,
+  pluginId: string,
+  contract: PluginRpcContract,
+  method: string,
+  input: JsonValue,
+  keyed = false,
+) {
+  const inputTags = keyed
+    ? streamKeys(input).map((key) => readTag(method, key))
+    : [readTag(method, input)];
+  const queryKey = rpcQueryKey(pluginId, method, input);
+  return {
+    queryKey,
+    ...taggedQueryOptions(host.queryClient, queryKey, {
+      scope: pluginTagScope(pluginId),
+      inputTags,
+      tagsOf,
+    }),
+    queryFn: ({ signal }: { signal: AbortSignal }) =>
+      runTaggedRead(host.queryClient, queryKey, () => {
+        signal.throwIfAborted();
+        return readRpc(host, pluginId, contract, method, input, signal);
+      }),
+  };
+}
+
+export async function watchRpcStream(
+  host: RpcQueryHost,
+  read: StreamRead,
+  signal: AbortSignal,
+  publish: (snapshot: StreamSnapshot<unknown>) => void,
+) {
+  const { pluginId, method, schema, input } = read;
+  const fail = (error: PluginRpcError): never => {
+    throw new experimental_PluginRpcCallError(error);
+  };
+  const parsed = await validateRpcValue(schema.input, input, "input", fail);
+  if (signal.aborted) return;
+  const scoped = {
+    ...schema,
+    tags: (i: unknown, o: unknown) => [
+      ...(schema.tags?.(i, o) ?? []),
+      ...readTags(method, read, read.legacyGroup ? parsed : input),
+    ],
+  };
+  const observer = new QueryObserver(host.queryClient, {
+    ...readOptions(
+      host,
+      pluginId,
+      { [method]: scoped },
+      method,
+      input,
+      read.keyed,
+    ),
+    refetchOnMount: "always",
+  });
+  let revision = 0;
+  let previous: RpcResponse | undefined;
+  const consume = (result: QueryObserverResult<RpcResponse>) => {
+    if (signal.aborted) return;
+    if (result.isError) {
+      revision++;
+      previous = undefined;
+      publish({ status: "error", error: result.error });
+      return;
+    }
+    if (!result.isSuccess || previous === result.data) return;
+    previous = result.data;
+    const current = ++revision;
+    void validateRpcValue(
+      schema.output,
+      result.data.result,
+      "output",
+      fail,
+    ).then(
+      (data) => {
+        if (!signal.aborted && current === revision)
+          publish({ status: "ready", data });
+      },
+      (error: Error) => {
+        if (!signal.aborted && current === revision)
+          publish({ status: "error", error });
+      },
+    );
+  };
+  const release = host.subscribe(pluginId);
+  const stops: (() => void)[] = [];
+  let unsubscribe: (() => void) | undefined;
+  function dispose() {
+    unsubscribe?.();
+    for (const stop of stops) stop();
+    release();
+  }
+  try {
+    if (host.watch) {
+      if (read.keyed) {
+        for (const key of streamKeys(input))
+          stops.push(host.watch(pluginId, method, { key }));
+      } else stops.push(host.watch(pluginId, method, { input }));
+    }
+    unsubscribe = observer.subscribe(consume);
+    consume(observer.getCurrentResult());
+    if (signal.aborted) dispose();
+    else signal.addEventListener("abort", dispose, { once: true });
+  } catch (error) {
+    dispose();
+    throw error;
+  }
+}
+
 function useParsedRpcInput(input: unknown): JsonValue {
   const identity = JSON.stringify(input ?? null);
   const [parsed, setParsed] = useState(() => ({
@@ -191,10 +359,6 @@ export function createRpcQueryHooks(useHost: () => RpcQueryHost) {
     const host = useHost();
     const pluginId = resolvePluginId(host, options.pluginId);
     const input = useParsedRpcInput(options.input);
-    const queryKey = useMemo(
-      () => rpcQueryKey(pluginId, options.method, input),
-      [input, options.method, pluginId],
-    );
     useSubscription(host, pluginId, options.enabled ?? true);
     const watchIdentity = canonicalPluginReadInput(input);
     useEffect(() => {
@@ -205,16 +369,8 @@ export function createRpcQueryHooks(useHost: () => RpcQueryHost) {
     }, [host, pluginId, options.method, watchIdentity, options.enabled]);
     const query = useTaggedQuery(
       {
-        queryKey,
+        ...readOptions(host, pluginId, options.contract, options.method, input),
         enabled: options.enabled,
-        ...taggedQueryOptions(host.queryClient, queryKey, {
-          scope: pluginTagScope(pluginId),
-          tagsOf,
-        }),
-        queryFn: () =>
-          runTaggedRead(host.queryClient, queryKey, async () =>
-            callRpc(host, pluginId, options.contract, options.method, input),
-          ),
       },
       host.queryClient,
     );
@@ -283,7 +439,7 @@ export function createRpcQueryHooks(useHost: () => RpcQueryHost) {
         scope: pluginTagScope(pluginId),
         collection: keyedCollection(pluginId, options.method),
         read: async (keys) => {
-          const response = await callRpc(
+          const response = await readRpc(
             host,
             pluginId,
             options.contract,
@@ -293,6 +449,15 @@ export function createRpcQueryHooks(useHost: () => RpcQueryHost) {
           return {
             ...response,
             result: jsonRecordSchema.parse(response.result),
+            keyTags: Object.fromEntries(
+              keys.map((key) => [
+                key,
+                [
+                  ...(response.keyTags[key] ?? []),
+                  readTag(options.method, key),
+                ],
+              ]),
+            ),
           };
         },
       });

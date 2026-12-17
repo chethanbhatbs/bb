@@ -106,6 +106,38 @@ describe("plugin app bundles (build policy, inventory, asset routes)", () => {
     await harness.cleanup();
   });
 
+  it.each(["worker", "worker.browser"])(
+    "serves a path-installed plugin's lazy app chunk from %s.ts",
+    async (moduleName) => {
+      const rootDir = join(
+        harness.config.dataDir,
+        "fixtures",
+        "bb-plugin-lazy",
+      );
+      await writeAppPluginFixture(rootDir, {
+        name: "bb-plugin-lazy",
+        appSource: `export default () => import("./${moduleName}");`,
+      });
+      await writeFile(
+        join(rootDir, `${moduleName}.ts`),
+        'export const message = "work completed";',
+      );
+
+      const entry = await harness.pluginService.installPath(rootDir);
+      expect(entry.status).toBe("running");
+      expect(entry.app.hasApp).toBe(true);
+      const bundle = entry.app.bundle;
+      expect(bundle).not.toBeNull();
+      if (bundle === null) throw new Error("unreachable");
+      expect(bundle.lazyChunkUrls).toHaveLength(1);
+
+      const [chunkUrl] = bundle.lazyChunkUrls;
+      const chunk = await harness.app.request(`${BASE}${chunkUrl}`);
+      expect(chunk.status).toBe(200);
+      expect(await chunk.text()).toContain("work completed");
+    },
+  );
+
   it("builds path installs at install time and serves hash-cached assets", async () => {
     const rootDir = join(harness.config.dataDir, "fixtures", "bb-plugin-appy");
     await writeAppPluginFixture(rootDir, {
@@ -371,7 +403,6 @@ describe("plugin app bundles (build policy, inventory, asset routes)", () => {
       rootDir,
       version: "0.1.0",
       enabled: true,
-      enabledFollowsDefault: false,
     });
     const scenarios = [
       { js: "export default {};", owned, keyed },
@@ -507,6 +538,68 @@ describe("plugin app bundles (build policy, inventory, asset routes)", () => {
     expect(entry?.app.bundle?.compatible).toBe(true);
   }, 120_000);
 
+  it("serves the archived .324 app unchanged while ignoring a stale 0.x server build", async () => {
+    const rootDir = join(
+      harness.config.dataDir,
+      "fixtures",
+      "bb-plugin-archive",
+    );
+    await writeAppPluginFixture(rootDir, {
+      name: "bb-plugin-archive",
+      appSource: 'throw new Error("must not rebuild the npm app");',
+    });
+    const dist = join(rootDir, "dist");
+    await mkdir(dist, { recursive: true });
+    const bundle = await readFile(
+      new URL(
+        "../../../../../packages/plugin-sdk/scripts/regression/archive/0.6.324.bundle",
+        import.meta.url,
+      ),
+    );
+    const meta = JSON.stringify({
+      artifactFormatVersion: 1,
+      pluginId: "archive",
+      pluginVersion: "0.1.0",
+      sdkVersion: "0.6.324",
+      sdkMajor: 0,
+      builtWith: { bbVersion: "0.0.0-test", pluginSdkVersion: "0.6.324" },
+      runtimeSlots: [],
+    });
+    await writeFile(join(dist, "app.js"), bundle);
+    await writeFile(join(dist, "app.meta.json"), meta);
+    await writeFile(
+      join(dist, "server.js"),
+      'throw new Error("stale 0.x prebuild");',
+    );
+    await writeFile(join(dist, "server.meta.json"), meta);
+    upsertInstalledPlugin(harness.db, {
+      ...npmPersistence("bb-plugin-archive", "0.1.0"),
+      id: "archive",
+      source: "npm:bb-plugin-archive@0.1.0",
+      rootDir,
+      version: "0.1.0",
+      enabled: true,
+    });
+    for (let round = 0; round < 2; round++) {
+      await harness.pluginService.reload("archive");
+      const entry = harness.pluginService
+        .list()
+        .find((plugin) => plugin.id === "archive");
+      expect(entry?.status).toBe("running");
+      const app = entry?.app.bundle;
+      expect(app).toMatchObject({
+        sdkVersion: "0.6.324",
+        compatible: true,
+        runtimeSlots: [],
+      });
+      const response = await harness.app.request(BASE + app?.jsUrl);
+      expect(response.status).toBe(200);
+      expect(Buffer.from(await response.arrayBuffer()).equals(bundle)).toBe(
+        true,
+      );
+    }
+  });
+
   it("keeps an npm plugin's backend running with compatible:false on a major mismatch (no rebuild)", async () => {
     const rootDir = join(harness.config.dataDir, "fixtures", "bb-plugin-oldie");
     await writeAppPluginFixture(rootDir, { name: "bb-plugin-oldie" });
@@ -524,7 +617,6 @@ describe("plugin app bundles (build policy, inventory, asset routes)", () => {
       rootDir,
       version: "0.1.0",
       enabled: true,
-      enabledFollowsDefault: false,
     });
     await harness.pluginService.reload("oldie");
 
@@ -568,7 +660,6 @@ describe("plugin app bundles (build policy, inventory, asset routes)", () => {
       rootDir,
       version: "0.1.0",
       enabled: true,
-      enabledFollowsDefault: false,
     });
     await harness.pluginService.reload("devy");
     const before = harness.pluginService
@@ -635,12 +726,11 @@ describe("plugin app bundles (build policy, inventory, asset routes)", () => {
       rootDir,
       version: "0.1.0",
       enabled: true,
-      enabledFollowsDefault: false,
     });
     await harness.pluginService.reload("split");
     const bundleOf = () =>
-      harness.pluginService.list().find((plugin) => plugin.id === "split")
-        ?.app.bundle;
+      harness.pluginService.list().find((plugin) => plugin.id === "split")?.app
+        .bundle;
     const first = bundleOf();
     if (first === null || first === undefined) throw new Error("no bundle");
     const base = `/api/v1/plugin-app-assets/${first.hash}`;
@@ -653,7 +743,9 @@ describe("plugin app bundles (build policy, inventory, asset routes)", () => {
         (await stat(join(dist, "chunks", "chunk-SHARED.js"))).size,
     );
 
-    const chunk = await harness.app.request(`${BASE}${base}/chunks/Panel-AAAA.js`);
+    const chunk = await harness.app.request(
+      `${BASE}${base}/chunks/Panel-AAAA.js`,
+    );
     expect(chunk.status).toBe(200);
     expect(chunk.headers.get("content-type")).toContain("text/javascript");
     expect(chunk.headers.get("cache-control")).toBe(
@@ -679,7 +771,9 @@ describe("plugin app bundles (build policy, inventory, asset routes)", () => {
     await harness.pluginService.reload("split");
     const second = bundleOf();
     expect(second?.hash).not.toBe(first.hash);
-    const stale = await harness.app.request(`${BASE}${base}/chunks/Panel-AAAA.js`);
+    const stale = await harness.app.request(
+      `${BASE}${base}/chunks/Panel-AAAA.js`,
+    );
     expect(stale.status).toBe(404);
     const fresh = await harness.app.request(
       `${BASE}${second?.lazyChunkUrls[0] ?? ""}`,
@@ -742,7 +836,6 @@ describe("plugin app bundles (build policy, inventory, asset routes)", () => {
       rootDir,
       version: "0.1.0",
       enabled: true,
-      enabledFollowsDefault: false,
     });
     await harness.pluginService.reload("meta");
     const before = harness.pluginService
@@ -779,7 +872,6 @@ describe("plugin app bundles (build policy, inventory, asset routes)", () => {
       rootDir,
       version: "0.1.0",
       enabled: true,
-      enabledFollowsDefault: false,
     });
     const badMetas = [
       { sdkMajor: -1, sdkVersion: "0.0.0" },
@@ -845,7 +937,6 @@ describe("plugin app bundles (build policy, inventory, asset routes)", () => {
       rootDir,
       version: "0.1.0",
       enabled: true,
-      enabledFollowsDefault: false,
     });
     await harness.pluginService.reload("gated");
     const bundle = harness.pluginService
@@ -872,7 +963,6 @@ describe("plugin app bundles (build policy, inventory, asset routes)", () => {
       rootDir,
       version: "0.1.0",
       enabled: true,
-      enabledFollowsDefault: false,
     });
     await harness.pluginService.reload("bare");
 

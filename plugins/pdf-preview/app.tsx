@@ -1,9 +1,8 @@
+import { definePlugin } from "@get-bb/plugin-sdk/next";
+import { fileOpener, type FileOpenerProps } from "@get-bb/plugin-sdk/next/app";
 import { useEffect, useMemo, useState } from "react";
-import {
-  definePluginApp,
-  experimental_Icon as Icon,
-  type PluginFileOpenerProps,
-} from "@get-bb/plugin-sdk/app";
+import { ActivityMotion } from "@/components/ui/activity-motion";
+import { experimental_Icon as Icon } from "@get-bb/plugin-sdk/app";
 import { loadPdfBlob, resolvePdfUrl } from "./pdf-source.js";
 
 type PreviewState =
@@ -11,7 +10,7 @@ type PreviewState =
   | { status: "ready"; frameLoaded: boolean; url: string }
   | { status: "error"; message: string };
 
-function PdfFileOpener({ path, source, Original }: PluginFileOpenerProps) {
+function PdfFileOpener({ path, source, Original }: FileOpenerProps) {
   const [reloadNonce, setReloadNonce] = useState(0);
   const [state, setState] = useState<PreviewState>({ status: "loading" });
   const url = useMemo(
@@ -20,6 +19,7 @@ function PdfFileOpener({ path, source, Original }: PluginFileOpenerProps) {
     [
       path,
       source.environmentId,
+      source.hostId,
       source.kind,
       source.projectId,
       source.threadId,
@@ -81,7 +81,12 @@ function PdfFileOpener({ path, source, Original }: PluginFileOpenerProps) {
         role="status"
         aria-label={`Loading ${path}`}
       >
-        <Icon name="Spinner" className="size-4 animate-spin" aria-hidden />
+        <ActivityMotion
+          motion="spin"
+          icon="Spinner"
+          iconClassName="size-4"
+          aria-hidden
+        />
         Loading PDF…
       </div>
     );
@@ -95,7 +100,12 @@ function PdfFileOpener({ path, source, Original }: PluginFileOpenerProps) {
           role="status"
           aria-label={`Rendering ${path}`}
         >
-          <Icon name="Spinner" className="size-4 animate-spin" aria-hidden />
+          <ActivityMotion
+            motion="spin"
+            icon="Spinner"
+            iconClassName="size-4"
+            aria-hidden
+          />
           Rendering PDF…
         </div>
       )}
@@ -121,11 +131,15 @@ function PdfFileOpener({ path, source, Original }: PluginFileOpenerProps) {
   );
 }
 
-export default definePluginApp((app) => {
-  app.slots.fileOpener({
-    id: "pdf",
-    title: "PDF viewer",
-    extensions: ["pdf"],
-    component: PdfFileOpener,
-  });
+export default definePlugin({
+  runtime: "app",
+  inject: ["slots"],
+  apply(ctx) {
+    ctx.slots.register(fileOpener, {
+      id: "pdf",
+      title: "PDF viewer",
+      extensions: ["pdf"],
+      component: PdfFileOpener,
+    });
+  },
 });

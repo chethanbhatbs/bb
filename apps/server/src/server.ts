@@ -1,4 +1,7 @@
-import { getOrCreateServerId } from "@bb/db";
+import {
+  getOrCreateServerId,
+  listThreadIdsWithProvisioningQueueWaitsForProvider,
+} from "@bb/db";
 import { isSignInRequired } from "./services/access/require-sign-in.js";
 import {
   refreshServerAccessOrigins,
@@ -38,10 +41,10 @@ import {
   APP_SHELL_PLUGIN_LIST_ELEMENT_ID,
   type AppShellAccessState,
   terminalWebSocketQuerySchema,
-  type PluginListResponse,
 } from "@bb/server-contract";
 import { compress } from "hono/compress";
 import { cors } from "hono/cors";
+import { routePath } from "hono/route";
 import type { ServerAppDeps } from "./types.js";
 import { ApiError, createServerErrorHandler } from "./errors.js";
 import { registerEnvironmentRoutes } from "./routes/environments.js";
@@ -95,7 +98,10 @@ import {
   verifyAuthenticatedDaemon,
 } from "./internal/auth.js";
 import {
+  captureRequestSource,
+  captureRequestUser,
   captureTrustedRemoteAddress,
+  getRequestSource,
   getTrustedRemoteAddress,
   resolveRequestAccessRoute,
   resolveRequestAppSurface,
@@ -106,6 +112,7 @@ import {
   isAuthenticatedAccess,
   requiresAuthenticatedAccess,
   resolveRequestAccess,
+  type RequestAccess,
   TUNNEL_MARKER_HEADER_NAME,
   UNAUTHENTICATED_MESSAGE,
 } from "./request-access.js";
@@ -170,6 +177,8 @@ import {
 } from "./services/server-move/coordinator.js";
 import { createDefaultServerMoveEnvironment } from "./services/server-move/environment.js";
 import { readServerMoveHealth } from "./services/server-move/health.js";
+import { createServerBridgeRuntime } from "./services/providers/server-bridge-runtime.js";
+import { recoverServerPlacedThreads } from "./services/threads/server-placed-thread.js";
 import type { RestoredServerMoveRun } from "./services/server-move/reconcile.js";
 import {
   serverMoveFreezeMiddleware,
@@ -261,6 +270,14 @@ interface ShouldLogSlowApiRequestArgs {
   durationMs: number;
   path: string;
   thresholdMs: number;
+}
+
+const READ_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
+
+function requestAccessLogFields(access: RequestAccess) {
+  return access.kind === "owner" && access.via === "credential"
+    ? { kind: access.kind, via: access.via, credentialId: access.credential.id }
+    : access;
 }
 
 function shouldLogSlowApiRequest(args: ShouldLogSlowApiRequestArgs): boolean {
@@ -528,6 +545,11 @@ export function createApp(
       },
       getTrustedRemoteAddress(context),
     );
+    captureRequestSource(context, {
+      resolvePluginCaller: pluginService.resolveRpcCaller,
+      threadTokens: deps.threadTokens,
+    });
+    captureRequestUser(context, deps.db);
     return runWithTelemetryRequest(
       {
         appSurface: resolveRequestAppSurface(context),
@@ -753,6 +775,18 @@ export function createApp(
     const startedAt = performance.now();
     await next();
     const durationMs = performance.now() - startedAt;
+    if (!READ_METHODS.has(context.req.method)) {
+      deps.logger.debug(
+        {
+          method: context.req.method,
+          route: routePath(context),
+          status: context.res.status,
+          access: requestAccessLogFields(getRequestAccess(context)),
+          source: getRequestSource(context),
+        },
+        "API change",
+      );
+    }
     const path = context.req.path;
     const diagnosticsEnabled =
       options?.performanceDiagnosticsEnabled?.() ?? false;
@@ -819,6 +853,29 @@ export function createApp(
     },
     sharedPorts: deps.sharedPorts,
     providerRegistry: deps.providerRegistry,
+    serverBridges: {
+      create: (args) => createServerBridgeRuntime(deps, args),
+      registered: (providerId) => {
+        void recoverServerPlacedThreads(deps, providerId)
+          .then(() => {
+            for (const threadId of listThreadIdsWithProvisioningQueueWaitsForProvider(
+              deps.db,
+              providerId,
+            )) {
+              requestQueuedMessageDispatch(deps, {
+                kind: "workspace-ready",
+                threadId,
+              });
+            }
+          })
+          .catch((error: unknown) => {
+            deps.logger.error(
+              { err: error, providerId },
+              "Failed to reconcile server-placed threads",
+            );
+          });
+      },
+    },
     pluginHostArtifacts: deps.pluginHostArtifacts,
     aiServices: deps.aiServices,
     ensureSharedPortTunnel: (hostId) =>
@@ -956,7 +1013,7 @@ export function createApp(
   registerDesktopBrowserRoutes(publicApi, deps);
   registerTerminalRoutes(publicApi, deps);
   registerEnvironmentRoutes(publicApi, deps, pluginService);
-  registerThreadRoutes(publicApi, deps, pluginService);
+  registerThreadRoutes(publicApi, deps);
   registerQueueRoutes(publicApi, deps);
   registerSystemRoutes(publicApi, deps, pluginService);
   registerUiPreferenceRoutes(publicApi, deps);
@@ -1122,7 +1179,7 @@ export function createApp(
       return authenticated
         ? `${accessState}${renderJsonScriptElement(
             APP_SHELL_PLUGIN_LIST_ELEMENT_ID,
-            { plugins: pluginService.list() } satisfies PluginListResponse,
+            pluginService.shellSummary(),
           )}`
         : accessState;
     });

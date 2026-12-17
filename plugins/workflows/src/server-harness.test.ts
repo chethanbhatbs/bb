@@ -15,7 +15,9 @@ import {
   migrations,
   startCall,
 } from "./data.js";
-import plugin from "./server.js";
+import { testFactory } from "@get-bb/plugin-sdk/next";
+import entry from "./server.js";
+const plugin = testFactory(entry);
 import { createWorkflowService } from "./service.js";
 import { DEFAULT_WORKFLOW_SETTINGS } from "./settings.js";
 
@@ -279,6 +281,16 @@ describe("workflows plugin", () => {
       expect(started.previewDirective).toBe(
         `::workflow-preview{run="${started.runId}"}`,
       );
+      expect(harness.experimental_rpcInvalidations).toEqual([
+        ["runs:thread-test"],
+      ]);
+      await expect(
+        harness.callRpc("workflowStopRun", {
+          threadId: "other-thread",
+          runId: started.runId,
+        }),
+      ).rejects.toThrow(/not available in this thread/i);
+      expect(harness.experimental_rpcInvalidations).toHaveLength(1);
       await expect(
         harness.callRpc("workflowRunView", {
           threadId: "other-thread",
@@ -1019,7 +1031,16 @@ describe("workflows plugin", () => {
     hosts.push(harness);
     const db = bb.storage.database();
     bb.storage.migrate(db, migrations);
-    const service = createWorkflowService(bb, db);
+    const service = createWorkflowService(
+      {
+        legacy: bb,
+        refresh: () => {},
+        pluginId: bb.pluginId,
+        readDecision: async () => "absent" as const,
+        providers: bb.sdk.providers,
+      },
+      db,
+    );
     const source = `export const meta = {
       name: "host-value-test",
       description: "Host value test",
@@ -1135,7 +1156,14 @@ describe("workflow resume cache integration", () => {
     hosts.push(harness);
     const db = bb.storage.database();
     bb.storage.migrate(db, migrations);
-    const service = createWorkflowService(bb, db);
+    const context = {
+      legacy: bb,
+      refresh: () => {},
+      pluginId: bb.pluginId,
+      readDecision: async () => "absent" as const,
+      providers: bb.sdk.providers,
+    };
+    const service = createWorkflowService(context, db);
 
     async function start(source: string, resumedFromRunId: string | null) {
       return service.start({
@@ -1156,6 +1184,7 @@ describe("workflow resume cache integration", () => {
     }
 
     return {
+      context,
       bb,
       db,
       service,
@@ -1714,7 +1743,7 @@ describe("workflow resume cache integration", () => {
     firstController.abort();
     await firstWorker;
 
-    const restarted = createWorkflowService(test.bb, test.db);
+    const restarted = createWorkflowService(test.context, test.db);
     const secondController = new AbortController();
     const secondWorker = restarted.runWorker(secondController.signal);
     await eventually(() => expect(test.childCount()).toBe(3));
@@ -1754,7 +1783,7 @@ describe("workflow resume cache integration", () => {
     firstController.abort();
     await firstWorker;
 
-    const restarted = createWorkflowService(test.bb, test.db);
+    const restarted = createWorkflowService(test.context, test.db);
     const secondController = new AbortController();
     const secondWorker = restarted.runWorker(secondController.signal);
     await eventually(() => expect(test.childCount()).toBe(5));

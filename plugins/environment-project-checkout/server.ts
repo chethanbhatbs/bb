@@ -1,5 +1,5 @@
 import { setTimeout as delay } from "node:timers/promises";
-import type { BbPluginApi } from "@get-bb/plugin-sdk";
+import { definePlugin, type Context } from "@get-bb/plugin-sdk/next";
 import type {
   PluginEnvironmentProviderCreateContext,
   PluginEnvironmentProviderCreateResult,
@@ -25,7 +25,7 @@ const LIVE_THREAD_STATUSES = new Set([
   "stopping",
 ]);
 const LIVE_THREAD_MESSAGE =
-  "Cannot checkout branch while another thread is using this workspace";
+  "Cannot checkout branch while another thread is using this checkout";
 const DETACHED_MESSAGE = "Checkout blocked while HEAD is detached";
 const UNBORN_MESSAGE = "Checkout blocked before the first commit";
 const CONFLICTS_MESSAGE = "Checkout blocked by unresolved conflicts";
@@ -45,14 +45,14 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-export default async function checkoutPlugin(bb: BbPluginApi): Promise<void> {
-  const host = bb.hosts.experimental_client({
-    contract: checkoutHostContract,
-    experimental_signals: checkoutHostSignals,
-  });
+const inject = ["environmentProviders", "environments", "threads"] as const;
+export default definePlugin({ inject, apply: checkoutPlugin });
+
+function checkoutPlugin(ctx: Context<typeof inject>) {
+  const host = ctx.remote.host(checkoutHostContract, checkoutHostSignals);
   const reports = new Map<string, PluginEnvironmentProviderProgress>();
 
-  host.experimental_onSignal("progress", (event) => {
+  host.onSignal("progress", (event) => {
     const report = reports.get(event.payload.operationId);
     if (report !== undefined) reportHostProgress(report, event.payload);
   });
@@ -61,10 +61,9 @@ export default async function checkoutPlugin(bb: BbPluginApi): Promise<void> {
     hostId: string;
     path: string;
   }) {
-    const environments: Awaited<ReturnType<typeof bb.sdk.environments.list>> =
-      [];
+    const environments: Awaited<ReturnType<typeof ctx.environments.list>> = [];
     for (let offset = 0; ; offset += LIST_PAGE_SIZE) {
-      const page = await bb.sdk.environments.list({
+      const page = await ctx.environments.list({
         hostId: args.hostId,
         path: args.path,
         limit: LIST_PAGE_SIZE,
@@ -81,7 +80,7 @@ export default async function checkoutPlugin(bb: BbPluginApi): Promise<void> {
   }): Promise<boolean> {
     for (const row of await listEnvironmentsAtPath(args)) {
       for (let offset = 0; ; offset += LIST_PAGE_SIZE) {
-        const threads = await bb.sdk.threads.list({
+        const threads = await ctx.threads.list({
           environmentId: row.id,
           archived: false,
           limit: LIST_PAGE_SIZE,
@@ -103,8 +102,7 @@ export default async function checkoutPlugin(bb: BbPluginApi): Promise<void> {
   }): Promise<string | null> {
     let inspection;
     try {
-      inspection = await host.call(
-        "inspectCheckout",
+      inspection = await host.inspectCheckout(
         { path: args.path },
         { hostId: args.hostId },
       );
@@ -171,8 +169,7 @@ export default async function checkoutPlugin(bb: BbPluginApi): Promise<void> {
     const operationId = `${context.pathKey}#${context.attempt}`;
     reports.set(operationId, context.report);
     try {
-      const result = await host.call(
-        "attach",
+      const result = await host.attach(
         { operationId, path, branch },
         { hostId, signal: context.signal, timeoutMs: ATTACH_TIMEOUT_MS },
       );
@@ -197,7 +194,7 @@ export default async function checkoutPlugin(bb: BbPluginApi): Promise<void> {
     }
   }
 
-  bb.experimental_environments.register({
+  ctx.environmentProviders.register({
     apiVersion: 2,
     id: PROJECT_CHECKOUT_ENVIRONMENT_PROVIDER_ID,
     displayName: "Project checkout",
@@ -269,7 +266,7 @@ export default async function checkoutPlugin(bb: BbPluginApi): Promise<void> {
         return {
           status: "failed",
           message:
-            "The removed workspace had no branch checked out, so there is no branch to restore it on.",
+            "The removed checkout had no branch checked out, so there is no branch to restore it on.",
         };
       }
       return attachWorkspace(context, {

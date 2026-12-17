@@ -32,6 +32,7 @@ function isMaxBufferExceededError(error: unknown): boolean {
 function isMissingGitBlobTargetError(stderr: string): boolean {
   return (
     /^fatal: path '.+' does not exist in '.+'$/u.test(stderr) ||
+    /^fatal: path '.+' exists on disk, but not in '.+'$/u.test(stderr) ||
     /^fatal: invalid object name '.+'\.$/u.test(stderr) ||
     /^fatal: Not a valid object name .+$/u.test(stderr)
   );
@@ -205,6 +206,10 @@ interface ReadGitBlobResult {
   sizeBytes: number;
 }
 
+function gitBlobTarget(ref: string, relativePath: string): string {
+  return `${ref}:./${relativePath}`;
+}
+
 async function gitBlobSize(
   cwd: string,
   ref: string,
@@ -212,7 +217,7 @@ async function gitBlobSize(
   options: GitProcessOptions,
 ): Promise<number | undefined> {
   await ensureGitRepo(cwd, options);
-  const target = `${ref}:${relativePath}`;
+  const target = gitBlobTarget(ref, relativePath);
   const typeArgs = ["cat-file", "-t", target];
   const typeResult = await runGit(typeArgs, {
     cwd,
@@ -268,7 +273,7 @@ export async function readGitBlob(
   maxBytes: number,
   options: GitProcessOptions = {},
 ): Promise<ReadGitBlobResult> {
-  const target = `${ref}:${relativePath}`;
+  const target = gitBlobTarget(ref, relativePath);
   const size = await gitBlobSize(cwd, ref, relativePath, options);
   if (size === undefined) {
     return { contents: null, sizeBytes: 0 };

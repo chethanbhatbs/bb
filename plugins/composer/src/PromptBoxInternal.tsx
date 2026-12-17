@@ -47,7 +47,7 @@ import {
   type Ref,
 } from "react";
 import {
-  commandPillDismissedRangeEnd,
+  pillDismissedRangeEnd,
   findActiveTrigger,
   type ActiveTrigger,
   type TypeaheadTrigger,
@@ -62,6 +62,7 @@ import {
   type TypeaheadSuggestion,
 } from "./mentions/typeahead-suggestions";
 import { Button } from "@/components/ui/button";
+import { ActivityMotion } from "@/components/ui/activity-motion";
 import { Icon } from "@/components/ui/icon";
 import {
   Tooltip,
@@ -367,10 +368,7 @@ function PromptSubmitButton({
       )}
     >
       {isBusy ? (
-        <Icon
-          name="Loading"
-          className="size-4 animate-spin motion-reduce:animate-none"
-        />
+        <ActivityMotion motion="spin" icon="Loading" iconClassName="size-4" />
       ) : (
         <>
           <SdkIcon name={icon ?? "CornerDownLeft"} className="size-4" />
@@ -1012,7 +1010,7 @@ export function PromptBoxInternal({
   onEscape,
   placeholder = "Ask anything. @ to mention files, folders, or sections",
   autoFocus = true,
-  handoff,
+  destination,
   executionControls,
   compactBeforeSend,
   submission,
@@ -1074,7 +1072,7 @@ export function PromptBoxInternal({
   const isCompactViewport = useIsCompactViewport();
   const blurOnPointerSubmit =
     surface === "thread" && isCompactViewport && isPointerCoarse;
-  const isIPadOSWebKitDevice = useMemo(isIPadOSWebKit, []);
+  const isIPadOSWebKitDevice = useMemo(() => isIPadOSWebKit(), []);
   const editorEnterKeyHint = isPointerCoarse ? "enter" : "send";
   const formRef = useRef<HTMLFormElement>(null);
   const typeaheadMenuRef = useRef<HTMLDivElement>(null);
@@ -1211,7 +1209,7 @@ export function PromptBoxInternal({
   const [selectedSuggestionKey, setSelectedSuggestionKey] = useState<
     string | null
   >(null);
-  const [expandedImageIndex, setExpandedImageIndex] = useState<number | null>(
+  const [expandedImagePath, setExpandedImagePath] = useState<string | null>(
     null,
   );
   const [activeHistoryIndex, setActiveHistoryIndex] = useState<number | null>(
@@ -2524,6 +2522,10 @@ export function PromptBoxInternal({
       if (!currentEditor || activeTrigger?.kind !== "mention") return;
 
       const replacement = item.text.trim();
+      const trailingText = mentionPillTrailingText(
+        currentEditor.state.doc,
+        activeTrigger.to,
+      );
       insertPromptMentionPill({
         editor: currentEditor,
         range: { from: activeTrigger.from, to: activeTrigger.to },
@@ -2535,13 +2537,13 @@ export function PromptBoxInternal({
               : `${activeTrigger.char}${replacement}`,
           },
         ],
-        trailingText: mentionPillTrailingText(
-          currentEditor.state.doc,
-          activeTrigger.to,
-        ),
+        trailingText,
         dismissedTrigger: {
           start: activeTrigger.from,
-          end: activeTrigger.from + 2,
+          end: pillDismissedRangeEnd({
+            triggerPosition: activeTrigger.from,
+            trailingText,
+          }),
           hasLeftRange: false,
           reopenBeforeOffset: null,
         },
@@ -2572,7 +2574,7 @@ export function PromptBoxInternal({
         trailingText,
         dismissedTrigger: {
           start: activeTrigger.from,
-          end: commandPillDismissedRangeEnd({
+          end: pillDismissedRangeEnd({
             triggerPosition: activeTrigger.from,
             trailingText,
           }),
@@ -3221,9 +3223,10 @@ export function PromptBoxInternal({
         }
       }
 
-      if (isModifierSubmitKeyEvent(event) && onModifierSubmit) {
+      if (isModifierSubmitKeyEvent(event)) {
         event.preventDefault();
-        submitModifierPrompt();
+        if (onModifierSubmit) submitModifierPrompt();
+        else submitPrompt();
         return true;
       }
 
@@ -3337,12 +3340,12 @@ export function PromptBoxInternal({
         className="hidden"
         onChange={handleAttachmentInputChange}
       />
-      {handoff ? (
+      {destination ? (
         <div
           inert={showVoiceActionGroup ? true : undefined}
           className="px-3 pt-1.5"
         >
-          {handoff}
+          {destination}
         </div>
       ) : null}
       {voice && voice.failedRecordings.length > 0 ? (
@@ -3374,8 +3377,8 @@ export function PromptBoxInternal({
               attachments={attachments}
               pendingUploads={pendingUploads}
               attachmentProjectId={attachmentProjectId}
-              expandedImageIndex={expandedImageIndex}
-              onExpandedImageIndexChange={setExpandedImageIndex}
+              expandedImagePath={expandedImagePath}
+              onExpandedImagePathChange={setExpandedImagePath}
               onRemoveAttachment={
                 onUpdateAttachments ? removeAttachment : undefined
               }
@@ -3486,8 +3489,8 @@ export function PromptBoxInternal({
                   attachments={attachments}
                   pendingUploads={pendingUploads}
                   attachmentProjectId={attachmentProjectId}
-                  expandedImageIndex={expandedImageIndex}
-                  onExpandedImageIndexChange={setExpandedImageIndex}
+                  expandedImagePath={expandedImagePath}
+                  onExpandedImagePathChange={setExpandedImagePath}
                   onRemoveAttachment={
                     onUpdateAttachments ? removeAttachment : undefined
                   }
@@ -3528,7 +3531,7 @@ export function PromptBoxInternal({
                     isCompact={showCompactLayout}
                     state={renderedVoiceActionState}
                     delivery={voice.delivery}
-                    stream={voice.stream}
+                    levels={voice.levels}
                     microphoneWarning={voice.microphoneWarning}
                     submitIcon={submitIcon ?? "CornerDownLeft"}
                     onConfirm={voice.stop}

@@ -24,6 +24,13 @@ export function gitPriority(): ExperimentalVcsProcessPriority | undefined {
   return priorityStore.getStore();
 }
 
+export function withLiteralRepoPaths(
+  args: readonly string[],
+  repoPaths: readonly string[],
+): string[] {
+  return [...args, "--", ...repoPaths.map((name) => `:(top,literal)${name}`)];
+}
+
 export type GitNullRecordFormat =
   | "single"
   | "name-status"
@@ -318,9 +325,24 @@ export async function readMergeBaseRef(
   ref: string,
   options: GitTimeoutOptions = {},
 ): Promise<string> {
-  const revision = await resolveMergeBaseBranch(cwd, ref, options);
+  return readMergeBaseOfRevision(
+    cwd,
+    ref,
+    await resolveMergeBaseBranch(cwd, ref, options),
+    "HEAD",
+    options,
+  );
+}
+
+export async function readMergeBaseOfRevision(
+  cwd: string,
+  ref: string,
+  revision: string | undefined,
+  head: string,
+  options: GitTimeoutOptions = {},
+): Promise<string> {
   if (revision) {
-    const result = await runGit(["merge-base", revision, "HEAD"], {
+    const result = await runGit(["merge-base", revision, head], {
       cwd,
       ...options,
       priority: options.priority ?? gitPriority(),

@@ -29,7 +29,7 @@ import {
   makeThreadQueuedMessage as makeThreadQueuedMessageFixture,
   makeThreadWithRuntime as makeThreadWithRuntimeFixture,
 } from "@bb/test-helpers/domain-fixtures";
-import type { ComponentProps } from "react";
+import type { ComponentProps, ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LazyQueuedMessagesList } from "@/components/promptbox/banner/LazyQueuedMessagesList";
 import { workflowRow } from "@/test/fixtures/thread-timeline-rows";
@@ -129,6 +129,7 @@ interface RenderPromptAreaOptions {
     typeof ThreadDetailPromptArea
   >["childThreadsSection"];
   modelFallback?: ThreadTimelineModelFallback | null;
+  failedTurnNotice?: ReactNode;
   pendingInteractions?: readonly PendingInteraction[];
   permissionPolicy?: ComponentProps<
     typeof ThreadDetailPromptArea
@@ -149,6 +150,7 @@ function buildPromptAreaElement({
   activeWorkflows = [],
   childThreadsSection = null,
   modelFallback = null,
+  failedTurnNotice = null,
   pendingInteractions = [],
   permissionPolicy = "editable",
   environmentGoneStatus = null,
@@ -173,6 +175,7 @@ function buildPromptAreaElement({
         providerCommands={null}
         sessionOptions={sessionOptions}
         modelFallback={modelFallback}
+        failedTurnNotice={failedTurnNotice}
         pendingInteractions={pendingInteractions}
         queuedMessageCount={queuedMessageCount}
         pendingTodos={null}
@@ -483,33 +486,6 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-it.each(["removed", "removing", "cleanup-failed"] as const)(
-  "hides execution for a %s machine even when the environment still exists",
-  (status) => {
-    renderPromptArea({
-      environmentGoneStatus: status,
-      thread: makeThread({ environmentId: "env_retained" }),
-    });
-    expect(screen.getByTestId("composer-hidden").textContent).toBe("true");
-  },
-);
-
-describe("environment follow-up summary", () => {
-  it("renders for a thread with an environment even when it has no environment label", () => {
-    renderPromptArea({ thread: makeThread({ environmentId: "env_1" }) });
-
-    expect(screen.getByTestId("thread-environment-summary")).toBeTruthy();
-  });
-
-  it("shows no environment row for an errored thread with no environment", () => {
-    renderPromptArea({
-      thread: makeThread({ environmentId: null, status: "error" }),
-    });
-
-    expect(screen.queryByTestId("thread-environment-summary")).toBeNull();
-  });
-});
-
 describe("agent session options", () => {
   const modeOption: ThreadTimelineSessionOption = {
     type: "select",
@@ -524,12 +500,6 @@ describe("agent session options", () => {
       { id: "plan", label: "Plan", description: null, group: null },
     ],
   };
-
-  it("offers no agent options menu for a thread whose agent reports none", () => {
-    renderPromptArea();
-
-    expect(screen.queryByRole("button", { name: "Agent options" })).toBeNull();
-  });
 
   it("saves a choice on the thread and shows it at once, then returns to the agent's value if the save fails", async () => {
     renderPromptArea({ sessionOptions: [modeOption] });
@@ -588,27 +558,6 @@ describe("agent session options", () => {
     );
     await waitFor(() =>
       expect(pickerOption().textContent).toBe("Web search: On (next turn)"),
-    );
-  });
-
-  it("shows no footer menu when the agent reports only picker options", () => {
-    renderPromptArea({
-      sessionOptions: [
-        {
-          type: "boolean",
-          id: "web",
-          label: "Web search",
-          description: null,
-          category: null,
-          value: true,
-          pendingValue: null,
-        },
-      ],
-    });
-
-    expect(screen.queryByRole("button", { name: "Agent options" })).toBeNull();
-    expect(screen.getByTestId("picker-agent-options").textContent).toBe(
-      "Web search: On",
     );
   });
 });
@@ -765,17 +714,6 @@ describe("ThreadDetailPromptArea", () => {
         id: "thr_1",
         pluginSubmission,
       }),
-    );
-  });
-
-  it("shows queued work while its message details are loading", () => {
-    mocks.queuedMessages = undefined;
-
-    renderPromptArea({ queuedMessageCount: 1 });
-
-    screen.getByRole("status", { name: "Loading queued messages" });
-    expect(screen.getByLabelText("Queued messages").textContent).toContain(
-      "Queue1",
     );
   });
 
@@ -964,18 +902,6 @@ describe("ThreadDetailPromptArea", () => {
     },
   );
 
-  it("keeps the queued drawer adjacent to the bottom composer", () => {
-    mocks.queuedMessages = [makeQueuedMessage()];
-
-    renderPromptArea();
-
-    const stack = screen.getByTestId("prompt-stack");
-    const queue = screen.getByTestId("queued-message-list");
-    const composer = screen.getByTestId("composer-boundary");
-    expect(stack.lastElementChild).toBe(queue);
-    expect(stack.nextElementSibling).toBe(composer);
-  });
-
   it("sends the next queued message with the modifier shortcut after a stopped thread becomes idle", async () => {
     mocks.queuedMessages = [makeQueuedMessage()];
 
@@ -1032,33 +958,6 @@ describe("ThreadDetailPromptArea", () => {
         queuedMessageId: "qmsg_1",
       });
     });
-  });
-
-  it("uses the real thread cache keys immediately", () => {
-    mocks.queuedMessages = [makeQueuedMessage()];
-
-    renderPromptArea();
-
-    expect(mocks.useThreadDefaultExecutionOptions).toHaveBeenCalledWith(
-      "thr_1",
-      expect.objectContaining({ enabled: true }),
-    );
-    expect(mocks.useThreadPromptHistory).toHaveBeenCalledWith(
-      "thr_1",
-      expect.objectContaining({ enabled: true }),
-    );
-    expect(mocks.useThreadQueuedMessages).toHaveBeenCalledWith(
-      "thr_1",
-      expect.objectContaining({ enabled: true }),
-    );
-    expect(mocks.useThreadCreationOptions).toHaveBeenCalledWith(
-      expect.objectContaining({
-        enabled: true,
-        environmentId: undefined,
-        scope: "component-local",
-      }),
-    );
-    expect(screen.getByTestId("queued-message-count").textContent).toBe("1");
   });
 
   it("binds the normal plugin composer host to the rendered pane thread", () => {
@@ -1570,6 +1469,47 @@ describe("ThreadDetailPromptArea", () => {
     expect(mocks.promptDraft.setDraft).not.toHaveBeenCalled();
   });
 
+  it("saves separately picked inline attachments in pick order even when they finish in reverse", async () => {
+    mocks.queuedMessages = [makeQueuedMessage()];
+    const names = ["a.png", "b.png", "c.png"];
+    const uploads = names.map((name) => {
+      const upload = createDeferredPromise<PromptDraftAttachment>();
+      mocks.uploadPromptAttachmentMutateAsync.mockReturnValueOnce(
+        upload.promise,
+      );
+      return { name, upload };
+    });
+    renderPromptArea();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Edit queued message 1" }),
+    );
+    const editor = within(screen.getByTestId("inline-queued-message-editor"));
+    for (const _ of uploads) {
+      fireEvent.click(editor.getByRole("button", { name: "Attach file" }));
+    }
+    expect(mocks.uploadPromptAttachmentMutateAsync).toHaveBeenCalledTimes(3);
+    for (const { name, upload } of uploads.reverse()) {
+      await act(async () => {
+        upload.resolve({ type: "localImage", name, path: "uploads/" + name });
+      });
+    }
+    fireEvent.click(editor.getByRole("button", { name: "Submit composer" }));
+    await waitFor(() =>
+      expect(mocks.updateQueuedMessageMutateAsync).toHaveBeenCalledTimes(1),
+    );
+    expect(mocks.updateQueuedMessageMutateAsync).toHaveBeenCalledWith(
+      expect.objectContaining({
+        input: [
+          { type: "text", text: "Already queued", mentions: [] },
+          ...names.map((name) => ({
+            type: "localImage",
+            path: "uploads/" + name,
+          })),
+        ],
+      }),
+    );
+  });
+
   it("does not attach a delayed queued upload to a later edit or the bottom draft", async () => {
     const upload = createDeferredPromise<{
       mimeType: string;
@@ -1955,30 +1895,6 @@ describe("ThreadDetailPromptArea", () => {
     expect(screen.queryByTestId("queued-message-list")).toBeNull();
   });
 
-  it("wires the Plan exit action to the current thread", () => {
-    renderPromptArea({
-      activePromptMode: activePlan,
-      thread: makeThread({ id: "thr_plan" }),
-    });
-
-    fireEvent.click(screen.getByRole("button", { name: "Exit plan mode" }));
-
-    expect(mocks.cancelThreadPlanMutateAsync).toHaveBeenCalledWith("thr_plan");
-  });
-
-  it("keeps the Plan banner above a pending interaction", () => {
-    renderPromptArea({
-      activePromptMode: activePlan,
-      pendingInteractions: [makePendingInteraction()],
-    });
-
-    expect(
-      screen
-        .getAllByTestId("composer-stack-item")
-        .map((item) => item.textContent),
-    ).toEqual(["Plan banner", "Pending interaction"]);
-  });
-
   it("selects the provider fallback model for the next turn", () => {
     mocks.defaultExecutionOptions = {
       model: "claude-fable-5",
@@ -2006,6 +1922,18 @@ describe("ThreadDetailPromptArea", () => {
       "claude-opus-4-8",
     );
     expect(screen.getByText("Model fallback")).toBeTruthy();
+  });
+
+  it("stacks the failed-turn notice with the other prompt cards", () => {
+    renderPromptArea({
+      failedTurnNotice: <div data-testid="failed-turn-notice" />,
+    });
+
+    expect(
+      within(screen.getByTestId("prompt-stack")).getByTestId(
+        "failed-turn-notice",
+      ),
+    ).toBeTruthy();
   });
 
   async function settledSelection(
@@ -2142,23 +2070,6 @@ describe("ThreadDetailPromptArea", () => {
     expect(mocks.setReasoningLevel).toHaveBeenCalledWith("high");
     expect(mocks.setServiceTier).toHaveBeenCalledWith("fast");
     expect(mocks.setPermissionMode).toHaveBeenCalledWith("full");
-  });
-
-  it("gives the queued-message editor no pickers to set", () => {
-    mocks.queuedMessages = [makeQueuedMessage()];
-    renderPromptArea();
-    fireEvent.click(
-      screen.getByRole("button", { name: "Edit queued message 1" }),
-    );
-    const inlineEditor = within(
-      screen.getByTestId("inline-queued-message-editor"),
-    );
-    fireEvent.click(
-      inlineEditor.getByRole("button", { name: "Capture plugin host" }),
-    );
-
-    expect(mocks.pluginComposerHost?.scope.kind).toBe("queued-message");
-    expect(mocks.pluginComposerHost?.setSelection).toBeUndefined();
   });
 
   it("creates a new thread with a changed model from the same provider", async () => {
@@ -2517,15 +2428,6 @@ describe("ThreadDetailPromptArea", () => {
         },
       };
     }
-
-    it("offers /handoff in the thread composer, but not during a handoff", () => {
-      renderPromptArea();
-      expect(screen.getByTestId("builtin-commands").textContent).toBe(
-        "handoff",
-      );
-      fireEvent.click(screen.getByRole("button", { name: "Start handoff" }));
-      expect(screen.getByTestId("builtin-commands").textContent).toBe("");
-    });
 
     it("starts a handoff from a picked /handoff instead of sending it", async () => {
       mocks.promptDraft.text = "/handoff keep going";

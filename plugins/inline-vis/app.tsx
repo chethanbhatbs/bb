@@ -1,3 +1,14 @@
+import { definePlugin } from "@get-bb/plugin-sdk/next";
+import {
+  messageDirective,
+  type MessageDirectiveProps,
+  codeFenceRenderer,
+  type CodeFenceRendererProps,
+  fileOpener,
+  type FileOpenerProps,
+  type FileOpenerSource,
+} from "@get-bb/plugin-sdk/next/app";
+import { createContextHook } from "@get-bb/plugin-sdk/next/react";
 import {
   useEffect,
   useLayoutEffect,
@@ -11,17 +22,11 @@ import { Icon } from "@/components/ui/icon";
 import { cn } from "@/lib/utils";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
-  definePluginApp,
   experimental_FilePreview as FilePreview,
+  experimental_WideBlock as WideBlock,
   experimental_useExperiment as useExperiment,
   Markdown,
-  useBbNavigate,
   useRpc,
-  type ExperimentalCodeFenceRendererProps,
-  type PluginFileOpenerProps,
-  type PluginFileOpenerSource,
-  type PluginMessageDirectiveProps,
-  type MarkdownProps,
 } from "@get-bb/plugin-sdk/app";
 import {
   FRAME_HEIGHT_BEFORE_FIRST_REPORT,
@@ -34,16 +39,12 @@ import {
   readFrameContentHeight,
   readFrameLinkRequest,
 } from "./frame";
-import type { inlineVisRpcContract } from "./server.js";
+import type { inlineVisRpcContract, PreviewTarget } from "./server.js";
 import { appFontCss, useFrameTheme } from "./theme";
 
 type PreviewSource = "workspace" | "thread-storage";
 
 const EMBED_ASSETS_EXPERIMENT = "inlineVisEmbedAssets";
-
-type PreviewTarget = NonNullable<
-  MarkdownProps["experimental_document"]
->["target"];
 
 type LoadState =
   | { status: "missing-file" }
@@ -515,24 +516,26 @@ function HtmlFrame({
   });
 
   return (
-    <div
-      data-inline-vis-frame=""
-      className="group/inline-vis relative my-2"
-      style={{ height }}
-    >
-      <ThemedFrame
-        title={title}
-        content={content}
-        baseHref={baseHref}
-        onContentHeight={(reported) => {
-          rememberFrameHeight(heightKey, reported);
-          setContentHeight(reported);
-        }}
-      />
-      <div className="absolute right-2 top-2 opacity-0 transition-opacity duration-150 focus-within:opacity-100 group-hover/inline-vis:opacity-100 pointer-coarse:opacity-100">
-        {action}
+    <WideBlock fit="fill" className="my-2">
+      <div
+        data-inline-vis-frame=""
+        className="group/inline-vis relative"
+        style={{ height }}
+      >
+        <ThemedFrame
+          title={title}
+          content={content}
+          baseHref={baseHref}
+          onContentHeight={(reported) => {
+            rememberFrameHeight(heightKey, reported);
+            setContentHeight(reported);
+          }}
+        />
+        <div className="absolute right-2 top-2 opacity-0 transition-opacity duration-150 focus-within:opacity-100 group-hover/inline-vis:opacity-100 pointer-coarse:opacity-100">
+          {action}
+        </div>
       </div>
-    </div>
+    </WideBlock>
   );
 }
 
@@ -541,9 +544,9 @@ function InlineVisDirective({
   source,
   message,
   previewCache,
-}: PluginMessageDirectiveProps & { previewCache: PreviewCache }) {
+}: MessageDirectiveProps & { previewCache: PreviewCache }) {
   const rpc = useRpc<typeof inlineVisRpcContract>();
-  const navigate = useBbNavigate();
+  const { navigate } = useEntry();
   const fileAttr = attributes.file?.trim() ?? "";
   const sourceAttr = attributes.source;
   const heightAttr = attributes.height;
@@ -701,7 +704,7 @@ function InlineVisDirective({
   }
 
   const openPreview = () => {
-    navigate.experimental_openFilePreview({
+    navigate.openFilePreview({
       target: state.target,
       location: null,
       ...(state.kind === "html" ? { opener: PAGE_OPENER_ID } : {}),
@@ -764,7 +767,7 @@ function InlineVisFence({
   index,
   message,
   Original,
-}: ExperimentalCodeFenceRendererProps) {
+}: CodeFenceRendererProps) {
   const [sourceShown, setSourceShown] = useState(false);
 
   if (status === "streaming") {
@@ -809,7 +812,7 @@ const PAGE_OPENER_ID = "page";
 
 function pageTarget(
   path: string,
-  source: PluginFileOpenerSource,
+  source: FileOpenerSource,
 ): PreviewTarget | null {
   if (source.kind === "workspace" && source.environmentId !== null) {
     return { kind: "workspace", environmentId: source.environmentId, path };
@@ -861,11 +864,7 @@ function InlinedPageFrame({
   );
 }
 
-function InlineVisPageOpener({
-  path,
-  source,
-  Original,
-}: PluginFileOpenerProps) {
+function InlineVisPageOpener({ path, source, Original }: FileOpenerProps) {
   const embedAssets = useExperiment(EMBED_ASSETS_EXPERIMENT);
   const target = pageTarget(path, source);
   if (target === null) return <Original />;
@@ -894,32 +893,38 @@ function InlineVisPageOpener({
   );
 }
 
-export default definePluginApp((app) => {
-  const previewCache: PreviewCache = new Map();
-  app.slots.messageDirective({
-    id: "inline-vis",
-    component: (props) => (
-      <InlineVisDirective
-        key={JSON.stringify([
-          props.message.threadId,
-          props.message.id,
-          props.attributes.source ?? "workspace",
-          props.attributes.file?.trim() ?? "",
-        ])}
-        {...props}
-        previewCache={previewCache}
-      />
-    ),
-  });
-  app.slots.fileOpener({
-    id: PAGE_OPENER_ID,
-    title: "Inline visualization page",
-    extensions: [],
-    component: InlineVisPageOpener,
-  });
-  app.slots.experimental_codeFenceRenderer({
-    id: "inline-vis",
-    languages: ["inline-vis"],
-    component: InlineVisFence,
-  });
+const entry = definePlugin({
+  runtime: "app",
+  inject: ["slots", "navigate"],
+  apply(ctx) {
+    const previewCache: PreviewCache = new Map();
+    ctx.slots.register(messageDirective, {
+      id: "inline-vis",
+      component: (props) => (
+        <InlineVisDirective
+          key={JSON.stringify([
+            props.message.threadId,
+            props.message.id,
+            props.attributes.source ?? "workspace",
+            props.attributes.file?.trim() ?? "",
+          ])}
+          {...props}
+          previewCache={previewCache}
+        />
+      ),
+    });
+    ctx.slots.register(fileOpener, {
+      id: PAGE_OPENER_ID,
+      title: "Inline visualization page",
+      extensions: [],
+      component: InlineVisPageOpener,
+    });
+    ctx.slots.register(codeFenceRenderer, {
+      id: "inline-vis",
+      languages: ["inline-vis"],
+      component: InlineVisFence,
+    });
+  },
 });
+const useEntry = createContextHook<typeof entry>();
+export default entry;

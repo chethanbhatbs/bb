@@ -10,6 +10,7 @@ import {
   type FakePluginHarness,
 } from "@get-bb/plugin-sdk/testing";
 import { describe, expect, it } from "vitest";
+import { testFactory } from "@get-bb/plugin-sdk/next";
 import plugin from "./server.js";
 type Project = PluginEnvironmentProviderCreateContext["project"];
 type HostRpcCall = FakePluginHarness["experimental_hostRpcCalls"][number];
@@ -75,7 +76,7 @@ async function setup() {
   const { bb, harness } = createFakePluginHost({
     experimental_callHostRpc: (call) => host.call(call),
   });
-  await plugin(bb);
+  await testFactory(plugin)(bb);
   const provider = harness.registrations.environmentProviders.get(
     PERSONAL_WORKSPACE_ENVIRONMENT_PROVIDER_ID,
   );
@@ -115,7 +116,7 @@ describe("personal workspace resource operations", () => {
       path: WORKSPACE_PATH,
       ownsPath: true,
     });
-    expect(f.steps).toEqual(["Preparing personal workspace…"]);
+    expect(f.steps).toEqual([]);
     expect([...f.host.directories]).toEqual([WORKSPACE_PATH]);
   });
   it("keeps distinct path keys in distinct directories", async () => {
