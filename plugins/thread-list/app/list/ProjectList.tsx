@@ -93,6 +93,7 @@ import {
   collapsedSidebarSectionIdsAtom,
   sidebarChronologicalSortAtom,
   sidebarGroupThreadsByEnvironmentAtom,
+  sidebarManualThreadOrderAtom,
   sidebarSortDirectionAtom,
   sidebarCollapsedMachinesAtom,
   sidebarManualSectionOrderAtom,
@@ -120,6 +121,7 @@ import { ReorderableSidebarSectionOrderList } from "./ReorderableSidebarSectionO
 import { useSidebarModeSectionOrder } from "./useSidebarModeSectionOrder.js";
 import { useReadStatusGrouping } from "./useReadStatusGrouping.js";
 import { haveSameOrder } from "../model/stored-order.js";
+import { createManualThreadComparator } from "../model/manual-thread-order.js";
 import {
   SidebarProjectNamesContext,
   useSidebarData,
@@ -296,8 +298,12 @@ export function getSidebarThreadComparator(
   sort: SidebarChronologicalSort,
   direction: SidebarSortDirection = "default",
   rename: ActiveRename = null,
+  manualOrder: readonly string[] = [],
 ): ThreadComparator {
   const normalizedSort = sort === "none" ? "updated" : sort;
+  if (normalizedSort === "manual") {
+    return createManualThreadComparator(manualOrder);
+  }
 
   const multiplier =
     direction === "default" ||
@@ -1563,12 +1569,18 @@ function ProjectListComponent({
     sidebarChronologicalSortAtom,
   );
   const sortDirection = useAtomValue(sidebarSortDirectionAtom);
+  const manualThreadOrder = useAtomValue(sidebarManualThreadOrderAtom);
   const activeRename = useSidebarRenameState();
   const sortRename = chronologicalSort === "alpha" ? activeRename : null;
   const baseThreadComparator = useMemo<ThreadComparator>(
     () =>
-      getSidebarThreadComparator(chronologicalSort, sortDirection, sortRename),
-    [chronologicalSort, sortDirection, sortRename],
+      getSidebarThreadComparator(
+        chronologicalSort,
+        sortDirection,
+        sortRename,
+        manualThreadOrder,
+      ),
+    [chronologicalSort, sortDirection, sortRename, manualThreadOrder],
   );
   const {
     comparator: sidebarThreadComparator,

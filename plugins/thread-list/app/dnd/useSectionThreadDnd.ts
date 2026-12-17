@@ -44,6 +44,7 @@ import {
 import type { ConsumeDragClickSuppression } from "@/components/ui/use-drag-click-suppression";
 import { useNeighborReorderSortable } from "./useNeighborReorderSortable.js";
 import { canKeepSortableItemIds } from "./useStableItemIds.js";
+import { moveIdNextTo } from "../model/manual-thread-order.js";
 import {
   getSidebarThreadRowDroppableId,
   parseSidebarThreadRowDroppableId,
@@ -121,6 +122,7 @@ interface UseSectionThreadDndArgs {
     request: NeighborReorderRequest,
     callbacks: { onSettled: () => void },
   ) => void;
+  onManualReorder?: (parentKey: string, orderedThreadIds: string[]) => void;
 }
 
 interface SectionThreadDndLookup {
@@ -816,6 +818,47 @@ export function resolveSectionThreadDropDecision(
   };
 }
 
+export function isManualReorderSibling(
+  lookup: SectionThreadDndLookup,
+  activeId: string,
+  targetId: string,
+): boolean {
+  if (activeId === targetId) return false;
+  if (lookup.itemKindById.get(activeId) !== "thread") return false;
+  if (lookup.itemKindById.get(targetId) !== "thread") return false;
+  if (lookup.nestParentIdByItemId.has(activeId)) return false;
+  if (lookup.nestParentIdByItemId.has(targetId)) return false;
+  const parentKey = lookup.parentKeyByItemId.get(activeId);
+  return (
+    parentKey !== undefined &&
+    parentKey !== PINNED_THREAD_PARENT_KEY &&
+    lookup.parentKeyByItemId.get(targetId) === parentKey
+  );
+}
+
+export function resolveManualReorder(
+  lookup: SectionThreadDndLookup,
+  activeId: string,
+  target: SectionThreadReorderTarget | null,
+): { parentKey: string; ids: string[] } | null {
+  if (target === null) return null;
+  if (!isManualReorderSibling(lookup, activeId, target.threadId)) return null;
+  const parentKey = lookup.parentKeyByItemId.get(activeId);
+  if (parentKey === undefined) return null;
+  const siblingIds = (lookup.itemIdsByParentKey.get(parentKey) ?? []).filter(
+    (id) =>
+      lookup.itemKindById.get(id) === "thread" &&
+      !lookup.nestParentIdByItemId.has(id),
+  );
+  const ids = moveIdNextTo(
+    siblingIds,
+    activeId,
+    target.threadId,
+    target.placement,
+  );
+  return ids === null ? null : { parentKey, ids };
+}
+
 function describeThreadCount(threadIds: readonly string[]): string {
   return threadIds.length === 1 ? "thread" : "threads";
 }
@@ -1005,7 +1048,9 @@ export function useSectionThreadDnd({
   pinnedRootItems,
   pinnedRootNodes,
   onReorderPinnedThread,
+  onManualReorder,
 }: UseSectionThreadDndArgs): SectionThreadDndState | null {
+  const manualReorderEnabled = onManualReorder !== undefined;
   const lookup = useMemo(
     () =>
       collectSectionThreadDndLookup(
@@ -1103,20 +1148,23 @@ export function useSectionThreadDnd({
   const handleRowPointer = useCallback(
     ({ threadId, relativeY, nesting }: ThreadRowPointerInfo) => {
       const activeId = activeIdRef.current;
-      if (
-        activeId === null ||
-        nesting ||
-        isPinnedRoot(activeId) ||
-        !isPinnedRoot(threadId)
-      ) {
+      if (activeId === null || nesting || isPinnedRoot(activeId)) {
         return;
       }
-      pinnedInsertRef.current = {
-        threadId,
-        placement: relativeY < 0.5 ? "before" : "after",
-      };
+      const placement = relativeY < 0.5 ? "before" : "after";
+      if (isPinnedRoot(threadId)) {
+        pinnedInsertRef.current = { threadId, placement };
+        return;
+      }
+      if (
+        manualReorderEnabled &&
+        draggedSelectionRef.current === null &&
+        isManualReorderSibling(lookup, activeId, threadId)
+      ) {
+        pinnedInsertRef.current = { threadId, placement };
+      }
     },
-    [isPinnedRoot],
+    [isPinnedRoot, lookup, manualReorderEnabled],
   );
   const handleResolvedRow = useCallback(
     ({ threadId, rect, retaining }: ResolvedThreadRowInfo) => {
@@ -1540,8 +1588,18 @@ export function useSectionThreadDnd({
           handlePinnedDragEnd(event);
           clearProjectedDrag();
           return;
+        case "unchanged": {
+          const manualReorder =
+            onManualReorder && draggedSelectionRef.current === null
+              ? resolveManualReorder(lookup, activeId, reorderTarget)
+              : null;
+          if (onManualReorder && manualReorder) {
+            onManualReorder(manualReorder.parentKey, manualReorder.ids);
+          }
+          clearProjectedDrag();
+          return;
+        }
         case "rejected":
-        case "unchanged":
           clearProjectedDrag();
           return;
       }
@@ -1558,6 +1616,7 @@ export function useSectionThreadDnd({
       enabled,
       handlePinnedDragEnd,
       lookup,
+      onManualReorder,
       onReorderPinnedThread,
       onTopLevelSectionOrderChange,
       projectedNestParentId,

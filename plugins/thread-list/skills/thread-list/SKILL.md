@@ -7,7 +7,7 @@ description: "Inspect or change the sidebar thread list's layout preferences: or
 
 The Thread list plugin owns the sidebar's layout state. Read it with
 `bb thread-list prefs list --json`; keys are `showProviderIcons`, `showRowMetadata`, `showEmptyProjects`, `threadLifecycles`, `organizationMode`,
-`environmentGrouping`, `groupByReadStatus`, `chronologicalSort`, `sortDirection`, `sectionOrder`,
+`environmentGrouping`, `groupByReadStatus`, `chronologicalSort`, `manualThreadOrder`, `sortDirection`, `sectionOrder`,
 `manualSectionOrder`, `machineSectionOrder`, `hiddenGroups` (including the
 built-in `threads` group), `rowActions`,
 `collapsedSections`, `collapsedProjects`, `collapsedThreads`,
@@ -49,6 +49,18 @@ roots use their latest attention time; inactive children use the later of their
 attention time and last status change, so successful completion moves a child
 above older activity without making it unread. This applies at every nesting
 level and beneath pinned roots. Reading or renaming does not move a child.
+
+`chronologicalSort` is `updated` (default), `created`, `alpha`, or `manual`
+(the sort menu's Manual; `none` is a legacy value read as `updated`). With
+`manual`, drag a thread above or below another thread in the same list of the
+Custom organization to place it there; `sortDirection` is ignored. The
+project and machine organizations use the same saved order but do not offer
+drag to reorder. The order
+is stored in `manualThreadOrder` (default `[]`), a list of thread IDs. Threads
+not in the list show first, most recently updated first, and IDs of threads
+that no longer exist are dropped on the next drag. Set it from the CLI with
+`bb thread-list prefs set chronologicalSort manual` and
+`bb thread-list prefs set manualThreadOrder '["thr_b","thr_a"]'`.
 
 `hiddenGroups` (default `[]`) moves groups into More, the same as a group
 menu's Hide from list. Keys are `threads`, `project:<projectId>`,

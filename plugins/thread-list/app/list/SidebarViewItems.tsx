@@ -335,6 +335,23 @@ function SidebarViewItems({ page }: { page: SidebarViewPage }) {
           </DropdownMenuItem>
         );
       })}
+      <DropdownMenuItem
+        role="menuitemradio"
+        aria-checked={selectedSort === "manual"}
+        title="Drag threads to set their order"
+        onSelect={(event) => {
+          event.preventDefault();
+          setSort("manual");
+          setDirection("default");
+        }}
+      >
+        Manual
+        <span className="ml-auto inline-flex size-4 shrink-0 items-center justify-center">
+          {selectedSort === "manual" && (
+            <Icon name="Check" className="size-4" />
+          )}
+        </span>
+      </DropdownMenuItem>
     </DropdownMenuGroup>
   );
 }

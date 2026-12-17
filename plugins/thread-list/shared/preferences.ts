@@ -17,6 +17,7 @@ export const chronologicalSortSchema = z.enum([
   "updated",
   "created",
   "alpha",
+  "manual",
   "none",
 ]);
 export type ChronologicalSort = z.infer<typeof chronologicalSortSchema>;
@@ -139,8 +140,14 @@ export const preferenceDefinitions = {
   chronologicalSort: definePreference(
     chronologicalSortSchema,
     "updated",
-    "Sort field for the chronological organization.",
+    "Sort field for the chronological organization: updated, created, alpha, manual (drag to reorder), or none.",
     "sidebar.chronologicalSort",
+  ),
+  manualThreadOrder: definePreference(
+    stringListSchema,
+    [],
+    "Thread ids in the order set by dragging, used when chronologicalSort is manual. Threads not listed show first, newest updated first.",
+    null,
   ),
   sortDirection: definePreference(
     sortDirectionSchema,

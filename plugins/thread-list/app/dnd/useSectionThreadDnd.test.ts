@@ -13,6 +13,8 @@ import {
 import {
   buildPinInsertRequests,
   collectSectionThreadDndLookup,
+  isManualReorderSibling,
+  resolveManualReorder,
   NEST_BAND_ARMED_FRACTION,
   NEST_BAND_FRACTION,
   NEST_CANCEL_OFFSET_PX,
@@ -1278,5 +1280,60 @@ describe("multi-row selection drop decisions", () => {
         ],
       }),
     });
+  });
+});
+
+describe("manual sort reorder", () => {
+  function createManualLookup() {
+    return collectSectionThreadDndLookup(
+      buildSectionThreadList(
+        [
+          createThread({ id: "one", createdAt: 3 }),
+          createThread({ id: "two", createdAt: 2 }),
+          createThread({ id: "three", createdAt: 1 }),
+          createThread({ id: "in-a", sectionId: "a" }),
+        ],
+        undefined,
+        [{ id: "a", name: "Section A" }],
+      ),
+      CHRONOLOGICAL_CONTAINER_ID,
+    );
+  }
+
+  it("treats root threads in the same list as reorder siblings", () => {
+    const lookup = createManualLookup();
+    expect(isManualReorderSibling(lookup, "one", "three")).toBe(true);
+    expect(isManualReorderSibling(lookup, "one", "in-a")).toBe(false);
+    expect(isManualReorderSibling(lookup, "one", "one")).toBe(false);
+  });
+
+  it("returns the list's new order for a drop after a sibling", () => {
+    const lookup = createManualLookup();
+    const ids = lookup.itemIdsByParentKey
+      .get(CHRONOLOGICAL_CONTAINER_ID)
+      ?.filter((id) => lookup.itemKindById.get(id) === "thread");
+    const first = ids?.[0];
+    const last = ids?.at(-1);
+    expect(first).toBeDefined();
+    expect(last).toBeDefined();
+    const result = resolveManualReorder(lookup, first!, {
+      threadId: last!,
+      placement: "after",
+    });
+    expect(result).toEqual({
+      parentKey: CHRONOLOGICAL_CONTAINER_ID,
+      ids: [...ids!.slice(1), first],
+    });
+  });
+
+  it("ignores drops on threads in another list", () => {
+    const lookup = createManualLookup();
+    expect(
+      resolveManualReorder(lookup, "one", {
+        threadId: "in-a",
+        placement: "before",
+      }),
+    ).toBeNull();
+    expect(resolveManualReorder(lookup, "one", null)).toBeNull();
   });
 });

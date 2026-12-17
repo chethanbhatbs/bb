@@ -48,6 +48,8 @@ export const sidebarGroupThreadsByEnvironmentAtom = atom((get) => {
 });
 export const sidebarChronologicalSortAtom =
   createSyncedPreferenceAtom("chronologicalSort");
+export const sidebarManualThreadOrderAtom =
+  createSyncedPreferenceAtom("manualThreadOrder");
 export const sidebarSortDirectionAtom =
   createSyncedPreferenceAtom("sortDirection");
 const collapsedThreadSections = createRevealableCollapsedAtoms(

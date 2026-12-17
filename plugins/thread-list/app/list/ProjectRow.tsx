@@ -132,9 +132,12 @@ import { SidebarWindowedItems } from "./SidebarWindowedItems.js";
 import { SidebarSectionRow } from "./SidebarSectionRow.js";
 import { TopLevelSidebarSection } from "./TopLevelSidebarSection.js";
 import {
+  sidebarChronologicalSortAtom,
   sidebarCollapsedThreadSectionsAtom,
   sidebarGroupThreadsByEnvironmentAtom,
+  sidebarManualThreadOrderAtom,
 } from "../preferences/atoms.js";
+import { mergeManualThreadOrder } from "../model/manual-thread-order.js";
 import {
   SIDEBAR_ROW_BASE_CLASS,
   SIDEBAR_ROW_SELECTED_STATE_CLASS,
@@ -2022,6 +2025,18 @@ export const ChronologicalSectionThreadSections = memo(
         ),
       [threads, compareThreads, sections, groupThreadsByEnvironment],
     );
+    const isManualSort =
+      useAtomValue(sidebarChronologicalSortAtom) === "manual";
+    const setManualThreadOrder = useSetAtom(sidebarManualThreadOrderAtom);
+    const handleManualReorder = useCallback(
+      (_parentKey: string, orderedThreadIds: string[]) => {
+        const existingIds = new Set(threads.map((thread) => thread.id));
+        setManualThreadOrder((previous) =>
+          mergeManualThreadOrder(previous, orderedThreadIds, existingIds),
+        );
+      },
+      [setManualThreadOrder, threads],
+    );
     const sectionDnd = useSectionThreadDnd({
       containerId: CHRONOLOGICAL_CONTAINER_ID,
       enabled: true,
@@ -2034,6 +2049,7 @@ export const ChronologicalSectionThreadSections = memo(
       pinnedRootItems,
       pinnedRootNodes,
       onReorderPinnedThread,
+      onManualReorder: isManualSort ? handleManualReorder : undefined,
     });
     const renderedSectionDnd = useNestDropPreview({
       compareThreads,
